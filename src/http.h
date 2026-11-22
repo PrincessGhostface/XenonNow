@@ -1,0 +1,18 @@
+#pragma once
+#include <string>
+#include <vector>
+
+struct HttpResponse {
+	int status;
+	std::string body;
+};
+
+// One HTTPS/1.1 request on its own connection (Connection: close). headers are full "Name: value" lines, body is
+// sent with contentType when it isn't empty. Returns false when no response arrived; error says why.
+bool HttpRequest(const char* method, const std::string& url, const std::vector<std::string>& headers,
+	const std::string& body, const char* contentType, HttpResponse& response, std::string& error);
+
+std::string UrlEncode(const std::string& text);
+
+// Splits https://host[:port]/path, or wss://, into its parts
+bool SplitUrl(const std::string& url, std::string& host, int& port, std::string& path);

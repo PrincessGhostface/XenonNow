@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- imagexex settings for gfn360.xex (see build.cmd) -->
+<xex>
+  <format>
+    <compressed/>
+  </format>
+  <mediatypes>
+    <flash/>
+  </mediatypes>
+  <!-- Plain TCP/UDP to NVIDIA instead of Xbox Live's secure sockets -->
+  <privilege id="6"/>
+</xex>

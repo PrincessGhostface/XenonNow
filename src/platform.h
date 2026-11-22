@@ -1,0 +1,28 @@
+#pragma once
+#include <xtl.h>
+#include <winsockx.h>
+#include <stdint.h>
+#include <string>
+
+// Log lines go to the screen, to game:\gfn360.log and as UDP broadcasts to port 47555 (tools\loglisten.py)
+void LogInit();
+void Log(const char* format, ...);
+
+#define LOG_LINE_LENGTH 110
+#define LOG_LINES 40
+// Copies the newest lines, oldest first, returns how many
+int LogCopyLines(char lines[][LOG_LINE_LENGTH], int max);
+
+// Starts XNet with Xbox Live security bypassed and Winsock, waits up to 15 s for an address
+bool NetInit();
+
+void RandomBytes(void* buffer, size_t length);
+DWORD Ms();
+// Seconds since 1970 from the console clock, which the user set in the dashboard
+uint64_t UnixTime();
+
+bool ReadFileString(const char* path, std::string& text);
+bool WriteFileString(const char* path, const std::string& text);
+
+// Set by the main thread when the user asks to quit, the worker finishes what it's doing first
+extern volatile bool g_quitRequested;
