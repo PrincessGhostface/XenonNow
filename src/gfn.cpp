@@ -10,6 +10,20 @@
 #include "sdp.h"
 #include "webrtc.h"
 #include "video.h"
+
+namespace {
+// 960x544 has 43% fewer pixels than 1280x720 for the console to decode, so each picture reaches the screen sooner;
+// the GPU scales it up. game:\hd.txt asks for 1280x720 instead.
+int streamWidth = 960, streamHeight = 544;
+
+void ChooseResolution() {
+	std::string flag;
+	if (ReadFileString("game:\\hd.txt", flag)) {
+		streamWidth = 1280;
+		streamHeight = 720;
+	}
+}
+}  // namespace
 #include "input.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -416,7 +430,8 @@ bool SignalingOpen(Signaling& s, const std::string& host, const std::string& pat
 	Log("Signalling connected, certificate verified");
 	char hello[256];
 	_snprintf(hello, sizeof(hello), "{\"ackid\":%u,\"peer_info\":{\"browser\":\"Chrome\",\"browserVersion\":\"131\",\"connected\":true,"
-		"\"id\":0,\"name\":\"%s\",\"peerRole\":1,\"resolution\":\"1280x720\",\"version\":2}}", ++s.ackCounter, s.peerName.c_str());
+		"\"id\":0,\"name\":\"%s\",\"peerRole\":1,\"resolution\":\"%dx%d\",\"version\":2}}", ++s.ackCounter, s.peerName.c_str(),
+		streamWidth, streamHeight);
 	hello[sizeof(hello) - 1] = 0;
 	WsSend(s.ws, hello);
 	s.lastHeartbeat = Ms();
@@ -680,8 +695,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	answer.ufrag = MediaUfrag(media);
 	answer.pwd = MediaPwd(media);
 	answer.fingerprint = MediaFingerprint(media);
-	answer.width = 1280;
-	answer.height = 720;
+	answer.width = streamWidth;
+	answer.height = streamHeight;
 	answer.fps = 30;
 	answer.maxKbps = 8000;
 	std::string answerSdp = BuildAnswer(offer, answer);
@@ -793,13 +808,14 @@ void GfnRun() {
 		appId.erase(appId.size() - 1);
 
 	std::string clientId = NewUuid();
-	Log("Creating a session for app %s at 1280x720, 30 fps", appId.c_str());
+	ChooseResolution();
+	Log("Creating a session for app %s at %dx%d, 30 fps", appId.c_str(), streamWidth, streamHeight);
 	UiSetStatus("Asking GeForce NOW for a session");
 	HttpResponse response;
 	std::string error;
 	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
 	if (!HttpRequest("POST", std::string(CLOUDMATCH) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
-		SessionBody(appId, 1280, 720, 30), "application/json", response, error)) {
+		SessionBody(appId, streamWidth, streamHeight, 30), "application/json", response, error)) {
 		Log("Session request failed: %s", error.c_str());
 		return UiSetStatus("Session request failed");
 	}

@@ -1,8 +1,9 @@
-r"""Talks to the console's debug monitor (xbdm, TCP 730): list drives and folders, send a file, launch an XEX.
+r"""Talks to the console's debug monitor (xbdm, TCP 730): list drives and folders, send or delete a file, launch an XEX.
 
   python -I tools\xbdm.py <console ip> drives
   python -I tools\xbdm.py <console ip> dir usb0:\Apps\gfn360
   python -I tools\xbdm.py <console ip> put build\gfn360.xex usb0:\Apps\gfn360\default.xex
+  python -I tools\xbdm.py <console ip> delete usb0:\Apps\gfn360\fastdecode.txt
   python -I tools\xbdm.py <console ip> run usb0:\Apps\gfn360\default.xex
 """
 import os
@@ -85,6 +86,8 @@ def main():
         print("sent %d bytes to %s" % (console.send_file(sys.argv[3], sys.argv[4]), sys.argv[4]))
     elif action == "get":
         print("got %d bytes into %s" % (console.get_file(sys.argv[3], sys.argv[4]), sys.argv[4]))
+    elif action == "delete":
+        print(console.command('delete name="%s"' % sys.argv[3])[0])
     elif action == "run":
         title = sys.argv[3]
         folder = title.rsplit("\\", 1)[0]
