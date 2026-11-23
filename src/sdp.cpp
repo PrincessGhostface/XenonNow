@@ -41,6 +41,7 @@ static std::string Format(const char* format, ...) {
 bool ParseOffer(const std::string& sdp, Offer& offer, std::string& error) {
 	offer.port = 0;
 	offer.videoPt = offer.rtxPt = offer.audioPt = -1;
+	offer.twccId = 0;
 	offer.riThresholdMs = 300;
 	offer.riHidMask = "4294967295";
 	offer.riGamepadMask = "15";
@@ -89,6 +90,9 @@ bool ParseOffer(const std::string& sdp, Offer& offer, std::string& error) {
 					if (h264[j] == pt)
 						h264Fmtp.push_back(Format("%d %s", pt, params.c_str()));
 			}
+		} else if (StartsWith(line, "a=extmap:") && line.find("transport-wide-cc-extensions") != std::string::npos) {
+			if (!offer.twccId)
+				offer.twccId = atoi(line.c_str() + 9);
 		} else if (StartsWith(line, "a=ri.partialReliableThresholdMs:")) {
 			int value = atoi(line.c_str() + 33);
 			if (value > 0)
@@ -146,6 +150,9 @@ std::string BuildAnswer(const Offer& offer, const Answer& answer) {
 	std::string transport = Format("c=IN IP4 0.0.0.0\r\na=ice-ufrag:%s\r\na=ice-pwd:%s\r\na=ice-options:trickle\r\n"
 		"a=fingerprint:sha-256 %s\r\na=setup:active\r\n", answer.ufrag.c_str(), answer.pwd.c_str(), answer.fingerprint.c_str());
 
+	// Transport-wide congestion control: the server's bandwidth estimate runs on our arrival time feedback
+	std::string twcc = offer.twccId ? Format("a=extmap:%d %s\r\n", offer.twccId,
+		"http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01") : std::string();
 	bool videoDone = false, audioDone = false;
 	for (size_t i = 0; i < offer.kinds.size(); i++) {
 		const std::string& kind = offer.kinds[i];
@@ -156,9 +163,12 @@ std::string BuildAnswer(const Offer& offer, const Answer& answer) {
 			if (offer.rtxPt >= 0)
 				types += Format(" %d", offer.rtxPt);
 			sdp += "m=video 9 UDP/TLS/RTP/SAVPF " + types + "\r\n" + Format("b=AS:%d\r\n", answer.maxKbps) + transport;
-			sdp += Format("a=mid:%s\r\na=%s\r\na=rtcp-mux\r\na=rtcp-rsize\r\n", mid.c_str(), AnswerDirection(offer.directions[i]));
+			sdp += Format("a=mid:%s\r\na=%s\r\n", mid.c_str(), AnswerDirection(offer.directions[i])) + twcc;
+			sdp += "a=rtcp-mux\r\na=rtcp-rsize\r\n";
 			sdp += Format("a=rtpmap:%d H264/90000\r\na=rtcp-fb:%d nack\r\na=rtcp-fb:%d nack pli\r\na=fmtp:%d %s\r\n",
 				offer.videoPt, offer.videoPt, offer.videoPt, offer.videoPt, offer.videoFmtp.c_str());
+			if (offer.twccId)
+				sdp += Format("a=rtcp-fb:%d transport-cc\r\n", offer.videoPt);
 			if (offer.rtxPt >= 0)
 				sdp += Format("a=rtpmap:%d rtx/90000\r\na=fmtp:%d apt=%d\r\n", offer.rtxPt, offer.rtxPt, offer.videoPt);
 		} else if (kind == "audio" && offer.audioPt >= 0) {
@@ -166,8 +176,11 @@ std::string BuildAnswer(const Offer& offer, const Answer& answer) {
 			const char* direction = audioDone ? "inactive" : AnswerDirection(offer.directions[i]);
 			audioDone = true;
 			sdp += Format("m=audio 9 UDP/TLS/RTP/SAVPF %d\r\nb=AS:256\r\n", offer.audioPt) + transport;
-			sdp += Format("a=mid:%s\r\na=%s\r\na=rtcp-mux\r\na=rtpmap:%d opus/48000/2\r\na=fmtp:%d minptime=10;useinbandfec=1;stereo=1\r\n",
-				mid.c_str(), direction, offer.audioPt, offer.audioPt);
+			sdp += Format("a=mid:%s\r\na=%s\r\n", mid.c_str(), direction) + twcc;
+			sdp += Format("a=rtcp-mux\r\na=rtpmap:%d opus/48000/2\r\na=fmtp:%d minptime=10;useinbandfec=1;stereo=1\r\n",
+				offer.audioPt, offer.audioPt);
+			if (offer.twccId)
+				sdp += Format("a=rtcp-fb:%d transport-cc\r\n", offer.audioPt);
 		} else if (kind == "application") {
 			sdp += "m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n" + transport;
 			sdp += Format("a=mid:%s\r\na=sctp-port:5000\r\na=max-message-size:262144\r\n", mid.c_str());

@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <deque>
+#include <vector>
 
 namespace {
 
@@ -27,6 +28,8 @@ const int NACK_TRIES = 4;
 const int GIVE_UP_MS = 180;
 const int PLI_INTERVAL_MS = 400;
 const int REPORT_INTERVAL_MS = 500;
+const int TWCC_INTERVAL_MS = 50;
+const int TWCC_MAX_PACKETS = 500;
 
 struct Timer {
 	DWORD start;
@@ -55,6 +58,11 @@ struct Slot {
 	uint16_t length;
 	uint32_t timestamp;
 	unsigned char data[1400];
+};
+
+struct Arrival {
+	uint16_t seq;
+	uint64_t us;
 };
 
 struct Missing {
@@ -112,6 +120,14 @@ struct Media {
 	std::deque<Missing> missing;
 	uint32_t videoSsrc;
 	uint32_t received, cycles, baseSeq, lastExpected, lastReceived;
+
+	// Transport-wide congestion control: arrival times of every packet, reported every 50 ms
+	int twccId;
+	std::vector<Arrival> arrivals;
+	bool twccStarted;
+	uint16_t twccNext;
+	unsigned char twccCount;
+	DWORD lastTwcc;
 
 	// Outgoing SRTCP
 	SrtpKeys rtcpOut;
@@ -625,6 +641,128 @@ void SendFeedback(Media* m, bool pli) {
 	m->lastReport = now;
 }
 
+// Microseconds from the CPU's time base, for arrival times
+uint64_t NowUs() {
+	static LARGE_INTEGER frequency;
+	if (!frequency.QuadPart)
+		QueryPerformanceFrequency(&frequency);
+	LARGE_INTEGER now;
+	QueryPerformanceCounter(&now);
+	return (uint64_t)(now.QuadPart / frequency.QuadPart) * 1000000 +
+		(uint64_t)(now.QuadPart % frequency.QuadPart) * 1000000 / frequency.QuadPart;
+}
+
+// The transport-wide sequence number from a one-byte header extension block (RFC 8285), -1 without one
+int TransportSeq(Media* m, const unsigned char* p, size_t length) {
+	if (!m->twccId || !(p[0] & 0x10))
+		return -1;
+	size_t start = 12 + 4 * (p[0] & 0x0F);
+	if (start + 4 > length || Get16(p + start) != 0xBEDE)
+		return -1;
+	size_t at = start + 4, end = at + 4 * Get16(p + start + 2);
+	if (end > length)
+		return -1;
+	while (at < end) {
+		unsigned int id = p[at] >> 4, size = (p[at] & 0x0F) + 1;
+		if (id == 0) {
+			at++;
+			continue;
+		}
+		if (id == 15 || at + 1 + size > end)
+			break;
+		if ((int)id == m->twccId && size == 2)
+			return (int)Get16(p + at + 1);
+		at += 1 + size;
+	}
+	return -1;
+}
+
+// Transport-wide congestion control feedback (draft-holmer-rmcat-transport-wide-cc-extensions-01): which packets
+// arrived and when, as deltas of 250 us
+void SendTransportFeedback(Media* m) {
+	m->lastTwcc = Ms();
+	if (m->arrivals.empty())
+		return;
+	if (!m->twccStarted) {
+		m->twccStarted = true;
+		m->twccNext = m->arrivals[0].seq;
+		for (size_t i = 1; i < m->arrivals.size(); i++)
+			if ((int16_t)(m->arrivals[i].seq - m->twccNext) < 0)
+				m->twccNext = m->arrivals[i].seq;
+	}
+	int count = 0;
+	for (size_t i = 0; i < m->arrivals.size(); i++) {
+		int offset = (int16_t)(m->arrivals[i].seq - m->twccNext);
+		if (offset >= 0 && offset < TWCC_MAX_PACKETS && offset + 1 > count)
+			count = offset + 1;
+	}
+	if (!count) {
+		m->arrivals.clear();
+		return;
+	}
+	std::vector<uint64_t> times(count, 0);
+	std::vector<bool> got(count, false);
+	for (size_t i = 0; i < m->arrivals.size(); i++) {
+		int offset = (int16_t)(m->arrivals[i].seq - m->twccNext);
+		if (offset >= 0 && offset < count && !got[offset]) {
+			got[offset] = true;
+			times[offset] = m->arrivals[i].us;
+		}
+	}
+	m->arrivals.clear();
+
+	int first = 0;
+	while (!got[first])
+		first++;
+	uint64_t reference = times[first] / 64000;
+	uint64_t previous = reference * 64000;
+
+	std::vector<unsigned char> symbols(count, 0);
+	std::vector<unsigned char> deltas;
+	for (int i = 0; i < count; i++) {
+		if (!got[i])
+			continue;
+		int64_t ticks = ((int64_t)times[i] - (int64_t)previous) / 250;
+		if (ticks >= 0 && ticks <= 255) {
+			symbols[i] = 1;
+			deltas.push_back((unsigned char)ticks);
+		} else {
+			if (ticks > 32767) ticks = 32767;
+			if (ticks < -32768) ticks = -32768;
+			symbols[i] = 2;
+			deltas.push_back((unsigned char)((uint16_t)ticks >> 8));
+			deltas.push_back((unsigned char)ticks);
+		}
+		previous += ticks * 250;
+	}
+
+	static unsigned char p[4096];
+	size_t at = 20;
+	// Two-bit status vector chunks, seven packets each
+	for (int i = 0; i < count; i += 7) {
+		unsigned int chunk = 0xC000;
+		for (int k = 0; k < 7 && i + k < count; k++)
+			chunk |= symbols[i + k] << (12 - 2 * k);
+		Put16(p + at, chunk);
+		at += 2;
+	}
+	memcpy(p + at, &deltas[0], deltas.size());
+	at += deltas.size();
+	while (at % 4)
+		p[at++] = 0;
+	p[0] = 0x8F;    // FMT 15
+	p[1] = 205;
+	Put16(p + 2, (unsigned int)(at / 4 - 1));
+	Put32(p + 4, m->ownSsrc);
+	Put32(p + 8, m->videoSsrc);
+	Put16(p + 12, m->twccNext);
+	Put16(p + 14, (unsigned int)count);
+	Put32(p + 16, ((uint32_t)(reference & 0xFFFFFF) << 8) | m->twccCount++);
+	SendRtcp(m, p, at);
+	m->twccNext = (uint16_t)(m->twccNext + count);
+	m->stats.twccReports++;
+}
+
 void Deliver(Media* m, Slot& slot) {
 	if (m->videoSink)
 		m->videoSink(m->videoContext, slot.data, slot.length, slot.seq, slot.timestamp, slot.marker);
@@ -779,6 +917,13 @@ void HandleRtp(Media* m, unsigned char* p, size_t length) {
 		m->stats.authFailures++;
 		return;
 	}
+	int transportSeq = TransportSeq(m, p, length);
+	if (transportSeq >= 0 && m->arrivals.size() < 4 * TWCC_MAX_PACKETS) {
+		Arrival arrival;
+		arrival.seq = (uint16_t)transportSeq;
+		arrival.us = NowUs();
+		m->arrivals.push_back(arrival);
+	}
 	if (roc == state->roc + 1) {
 		state->roc = roc;
 		state->highestSeq = seq;
@@ -904,6 +1049,11 @@ Media* MediaCreate(std::string& error) {
 	RandomBytes(&m->ownSsrc, sizeof(m->ownSsrc));
 	m->rtcpIndex = 0;
 	m->lastPli = m->lastReport = 0;
+	m->twccId = 0;
+	m->twccStarted = false;
+	m->twccNext = 0;
+	m->twccCount = 0;
+	m->lastTwcc = 0;
 	memset(m->ssrcs, 0, sizeof(m->ssrcs));
 	memset(&m->stats, 0, sizeof(m->stats));
 	memset(&m->timer, 0, sizeof(m->timer));
@@ -1032,6 +1182,8 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 				nackDue = now - m->missing[i].lastNack >= (DWORD)NACK_RETRY_MS && m->missing[i].tries < NACK_TRIES;
 			if (nackDue || now - m->lastReport >= (DWORD)REPORT_INTERVAL_MS)
 				SendFeedback(m, false);
+			if (m->twccId && (now - m->lastTwcc >= (DWORD)TWCC_INTERVAL_MS || m->arrivals.size() >= TWCC_MAX_PACKETS))
+				SendTransportFeedback(m);
 		}
 
 		DWORD left = end - Ms();
@@ -1055,6 +1207,10 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 		}
 	} while ((LONG)(end - Ms()) > 0);
 	return m->failure.empty();
+}
+
+void MediaSetTransportCc(Media* m, int extensionId) {
+	m->twccId = extensionId;
 }
 
 void MediaRequestKeyframe(Media* m) {

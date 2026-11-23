@@ -549,8 +549,8 @@ void LogMediaStats(Media* media, DWORD since) {
 	const MediaStats& st = MediaGetStats(media);
 	DWORD seconds = (Ms() - since) / 1000;
 	Log("Media: %u packets, %u kbit/s, video %u, audio %u, rtcp %u, auth failures %u, IDR %u, NACKs %u, recovered %u, "
-		"lost %u, PLIs %u", st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.audioPackets, st.rtcp,
-		st.authFailures, st.idr, st.nacks, st.recovered, st.unrecovered, st.plis);
+		"lost %u, PLIs %u, TWCC %u", st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.audioPackets,
+		st.rtcp, st.authFailures, st.idr, st.nacks, st.recovered, st.unrecovered, st.plis, st.twccReports);
 	VideoStats v = VideoGetStats();
 	Log("Video: %u frames in, %u decoded (%u keyframes), %u dropped, %u packets lost, %u errors, decode %u ms avg %u max",
 		v.accessUnits, v.decoded, v.keyframes, v.dropped, v.lostPackets, v.decodeErrors,
@@ -569,8 +569,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		Log("Offer: %s", error.c_str());
 		return false;
 	}
-	Log("Offer: video PT %d (rtx %d), audio PT %d, media port %d, %u sections", offer.videoPt, offer.rtxPt, offer.audioPt,
-		offer.port, (unsigned)offer.kinds.size());
+	Log("Offer: video PT %d (rtx %d), audio PT %d, media port %d, %u sections, transport-cc id %d", offer.videoPt, offer.rtxPt,
+		offer.audioPt, offer.port, (unsigned)offer.kinds.size(), offer.twccId);
 	UiSetStatus("Setting up the stream");
 	media = MediaCreate(error);
 	if (!media) {
@@ -578,6 +578,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		return false;
 	}
 	MediaSetRemote(media, offer.ufrag, offer.pwd, offer.fingerprint, offer.videoPt, offer.rtxPt, offer.audioPt);
+	MediaSetTransportCc(media, offer.twccId);
 	if (!VideoStart(error)) {
 		Log("Video: %s", error.c_str());
 		MediaDestroy(media);

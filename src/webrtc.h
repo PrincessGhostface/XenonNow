@@ -10,7 +10,7 @@ struct MediaStats {
 	unsigned int packets, bytes, rtcp, authFailures, unknownSsrc;
 	unsigned int videoPackets, rtxPackets, audioPackets, otherPackets;
 	unsigned int sps, pps, idr, frames;   // H.264 NAL units seen at the start of an access unit
-	unsigned int nacks, recovered, unrecovered, plis;
+	unsigned int nacks, recovered, unrecovered, plis, twccReports;
 };
 
 // Generates the DTLS certificate and ICE credentials and binds the socket, before the answer is written
@@ -39,6 +39,8 @@ const std::string& MediaFailure(Media* media);
 typedef void (*VideoSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp,
 	bool marker);
 void MediaSetVideoSink(Media* media, VideoSink sink, void* context);
+// Turns on transport-wide congestion control feedback for this RTP header extension id
+void MediaSetTransportCc(Media* media, int extensionId);
 // Asks the server for a keyframe (RTCP PLI), at most every 400 ms
 void MediaRequestKeyframe(Media* media);
 

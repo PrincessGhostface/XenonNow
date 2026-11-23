@@ -12,6 +12,7 @@ struct Offer {
 	std::vector<std::string> directions;
 	int videoPt, rtxPt, audioPt;        // H.264 Constrained Baseline, its RTX and Opus
 	std::string videoFmtp;
+	int twccId;                         // RTP header extension id of the transport-wide sequence number, or 0
 	int riThresholdMs;                  // a=ri.* input capabilities, echoed back in the nvstSdp
 	std::string riHidMask, riGamepadMask, riHidPrMask;
 };
