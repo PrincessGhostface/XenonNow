@@ -10,6 +10,9 @@ void VideoStop();
 // Network thread: one decrypted RTP payload of the video stream
 void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker);
 
+// Network thread: true while frames are being dropped until a keyframe comes
+bool VideoWaitingForKeyframe();
+
 struct VideoStats {
 	unsigned int accessUnits, keyframes, decoded, dropped, lostPackets, decodeErrors;
 	unsigned int decodeMsTotal, decodeMsMax;

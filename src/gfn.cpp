@@ -548,9 +548,9 @@ bool ParseCandidate(const std::string& line, IN_ADDR& address, int& port) {
 void LogMediaStats(Media* media, DWORD since) {
 	const MediaStats& st = MediaGetStats(media);
 	DWORD seconds = (Ms() - since) / 1000;
-	Log("Media: %u packets, %u kbit/s, video %u (rtx %u), audio %u, rtcp %u, auth failures %u, IDR %u",
-		st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.rtxPackets, st.audioPackets, st.rtcp,
-		st.authFailures, st.idr);
+	Log("Media: %u packets, %u kbit/s, video %u, audio %u, rtcp %u, auth failures %u, IDR %u, NACKs %u, recovered %u, "
+		"lost %u, PLIs %u", st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.audioPackets, st.rtcp,
+		st.authFailures, st.idr, st.nacks, st.recovered, st.unrecovered, st.plis);
 	VideoStats v = VideoGetStats();
 	Log("Video: %u frames in, %u decoded (%u keyframes), %u dropped, %u packets lost, %u errors, decode %u ms avg %u max",
 		v.accessUnits, v.decoded, v.keyframes, v.dropped, v.lostPackets, v.decodeErrors,
@@ -562,7 +562,7 @@ void OnVideoPayload(void*, const unsigned char* payload, size_t length, uint16_t
 }
 
 // Answers the offer, connects ICE and DTLS, then streams until Back is pressed or the cloud PC ends it
-bool RunMedia(Signaling& sig, const std::string& host) {
+bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	Offer offer;
 	std::string error;
 	if (!ParseOffer(sig.offer, offer, error)) {
@@ -572,7 +572,7 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 	Log("Offer: video PT %d (rtx %d), audio PT %d, media port %d, %u sections", offer.videoPt, offer.rtxPt, offer.audioPt,
 		offer.port, (unsigned)offer.kinds.size());
 	UiSetStatus("Setting up the stream");
-	Media* media = MediaCreate(error);
+	media = MediaCreate(error);
 	if (!media) {
 		Log("Media: %s", error.c_str());
 		return false;
@@ -581,6 +581,7 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 	if (!VideoStart(error)) {
 		Log("Video: %s", error.c_str());
 		MediaDestroy(media);
+		media = nullptr;
 		return false;
 	}
 	MediaSetVideoSink(media, OnVideoPayload, nullptr);
@@ -609,6 +610,7 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 	if (!AddressFromHost(host, server) && !NetResolve(host, server, error)) {
 		Log("No address for the cloud PC: %s", error.c_str());
 		MediaDestroy(media);
+		media = nullptr;
 		return false;
 	}
 	Log("ICE checks to %s:%d", AddressText(server).c_str(), offer.port);
@@ -624,6 +626,8 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 			break;
 		}
 		SignalingPump(sig, 0);
+		if (VideoWaitingForKeyframe())
+			MediaRequestKeyframe(media);
 		for (; candidatesSeen < sig.candidates.size(); candidatesSeen++) {
 			IN_ADDR address;
 			int port;
@@ -656,8 +660,6 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 		Log("Milestone 3 passed: %u pictures decoded and shown", v.decoded);
 	else
 		Log("Milestone 3 not reached: %s", MediaFailure(media).empty() ? "no picture decoded" : MediaFailure(media).c_str());
-	MediaDestroy(media);
-	VideoStop();
 	return passed;
 }
 
@@ -751,13 +753,17 @@ void GfnRun() {
 	}
 
 	bool passed = false;
+	Media* media = nullptr;
 	if (!sig.offer.empty()) {
 		ReportOffer(sig.offer);
-		passed = RunMedia(sig, signalingHost);
+		passed = RunMedia(sig, signalingHost, media);
 	}
+	// End the session before anything else, so a hang while cleaning up can't leave it running
+	EndSession(tokens, sessionId, clientId);
 	if (sig.ws)
 		WsClose(sig.ws);
-	EndSession(tokens, sessionId, clientId);
+	MediaDestroy(media);
+	VideoStop();
 	if (passed)
 		UiSetStatus("Milestone 3 done: the stream was shown. Press Back to quit.");
 	else

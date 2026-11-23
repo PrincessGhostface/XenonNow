@@ -52,6 +52,23 @@ class Xbdm:
             raise RuntimeError("sendfile: " + done)
         return len(data)
 
+    def get_file(self, remote, local):
+        reply, _ = self.command('getfile name="%s"' % remote)
+        if not reply.startswith("203"):
+            raise RuntimeError("getfile: " + reply)
+        while len(self.buffer) < 4:
+            self.buffer += self.sock.recv(4096)
+        size = int.from_bytes(self.buffer[:4], "little")
+        data = self.buffer[4:]
+        while len(data) < size:
+            chunk = self.sock.recv(65536)
+            if not chunk:
+                raise RuntimeError("console closed the connection")
+            data += chunk
+        self.buffer = data[size:]
+        open(local, "wb").write(data[:size])
+        return size
+
 
 def main():
     if len(sys.argv) < 3:
@@ -66,6 +83,8 @@ def main():
             print(item)
     elif action == "put":
         print("sent %d bytes to %s" % (console.send_file(sys.argv[3], sys.argv[4]), sys.argv[4]))
+    elif action == "get":
+        print("got %d bytes into %s" % (console.get_file(sys.argv[3], sys.argv[4]), sys.argv[4]))
     elif action == "run":
         title = sys.argv[3]
         folder = title.rsplit("\\", 1)[0]

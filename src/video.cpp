@@ -278,6 +278,10 @@ void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint
 		FinishAccessUnit();
 }
 
+bool VideoWaitingForKeyframe() {
+	return waitKeyframe;
+}
+
 VideoStats VideoGetStats() {
 	EnterCriticalSection(&lock);
 	VideoStats copy = stats;
@@ -318,7 +322,12 @@ void VideoStop() {
 		return;
 	stopping = true;
 	SetEvent(wakeDecoder);
-	WaitForSingleObject(decoderThread, INFINITE);
+	// FFmpeg's frame threads can block shutting down on the pthreads port, so this never waits for long and leaves the
+	// decoder itself alone: gfn360 exits right after a stream
+	if (WaitForSingleObject(decoderThread, 2000) != WAIT_OBJECT_0) {
+		Log("Video: the decoder didn't stop, leaving it");
+		return;
+	}
 	CloseHandle(decoderThread);
 	decoderThread = nullptr;
 	EnterCriticalSection(&lock);
@@ -326,11 +335,6 @@ void VideoStop() {
 		delete queue.front();
 		queue.pop_front();
 	}
-	newest = -1;
 	LeaveCriticalSection(&lock);
-	avcodec_close(context);
-	av_free(context);
-	context = nullptr;
-	av_free(picture);
-	picture = nullptr;
+	Log("Video: decoder stopped");
 }

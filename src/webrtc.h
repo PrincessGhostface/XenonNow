@@ -10,6 +10,7 @@ struct MediaStats {
 	unsigned int packets, bytes, rtcp, authFailures, unknownSsrc;
 	unsigned int videoPackets, rtxPackets, audioPackets, otherPackets;
 	unsigned int sps, pps, idr, frames;   // H.264 NAL units seen at the start of an access unit
+	unsigned int nacks, recovered, unrecovered, plis;
 };
 
 // Generates the DTLS certificate and ICE credentials and binds the socket, before the answer is written
@@ -33,9 +34,12 @@ bool MediaDtlsConnected(Media* media);
 const MediaStats& MediaGetStats(Media* media);
 const std::string& MediaFailure(Media* media);
 
-// Called on the polling thread with each decrypted video RTP payload, in arrival order
+// Called on the polling thread with each decrypted video RTP payload, in sequence order. Lost packets are NACKed and
+// waited for (RTX) a little before the sink sees the gap.
 typedef void (*VideoSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp,
 	bool marker);
 void MediaSetVideoSink(Media* media, VideoSink sink, void* context);
+// Asks the server for a keyframe (RTCP PLI), at most every 400 ms
+void MediaRequestKeyframe(Media* media);
 
 void MediaDestroy(Media* media);

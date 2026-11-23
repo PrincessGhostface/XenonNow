@@ -20,6 +20,13 @@ const uint32_t STUN_MAGIC = 0x2112A442;
 const int MAX_SSRCS = 8;
 const int DTLS_TIMEOUT_MS = 15000;
 const int ICE_TIMEOUT_MS = 20000;
+// Video packets are held in sequence order this long for a retransmission before they count as lost
+const int REORDER_SLOTS = 1024;
+const int NACK_RETRY_MS = 40;
+const int NACK_TRIES = 4;
+const int GIVE_UP_MS = 180;
+const int PLI_INTERVAL_MS = 400;
+const int REPORT_INTERVAL_MS = 500;
 
 struct Timer {
 	DWORD start;
@@ -38,6 +45,22 @@ struct SrtpKeys {
 	mbedtls_md_context_t hmac;
 	unsigned char salt[14];
 	size_t tagLength;
+};
+
+// One video packet waiting for its turn
+struct Slot {
+	bool used;
+	bool marker;
+	uint16_t seq;
+	uint16_t length;
+	uint32_t timestamp;
+	unsigned char data[1400];
+};
+
+struct Missing {
+	uint16_t seq;
+	DWORD lastNack;
+	int tries;
 };
 
 }  // namespace
@@ -80,6 +103,20 @@ struct Media {
 
 	VideoSink videoSink;
 	void* videoContext;
+
+	// Video receive side: packets are delivered in sequence order, gaps are NACKed and wait for RTX
+	Slot* slots;
+	bool videoStarted;
+	uint16_t deliverSeq, highestSeq;
+	DWORD stalledSince;
+	std::deque<Missing> missing;
+	uint32_t videoSsrc;
+	uint32_t received, cycles, baseSeq, lastExpected, lastReceived;
+
+	// Outgoing SRTCP
+	SrtpKeys rtcpOut;
+	uint32_t ownSsrc, rtcpIndex;
+	DWORD lastPli, lastReport;
 
 	MediaStats stats;
 	std::string failure;
@@ -349,6 +386,19 @@ void SrtpSetup(SrtpKeys& k, const unsigned char masterKey[16], const unsigned ch
 	k.tagLength = tagLength;
 }
 
+void SrtcpSetup(SrtpKeys& k, const unsigned char masterKey[16], const unsigned char masterSalt[14]) {
+	unsigned char sessionKey[16], authKey[20];
+	SrtpDerive(masterKey, masterSalt, 3, sessionKey, 16);
+	SrtpDerive(masterKey, masterSalt, 4, authKey, 20);
+	SrtpDerive(masterKey, masterSalt, 5, k.salt, 14);
+	mbedtls_aes_init(&k.aes);
+	mbedtls_aes_setkey_enc(&k.aes, sessionKey, 128);
+	mbedtls_md_init(&k.hmac);
+	mbedtls_md_setup(&k.hmac, mbedtls_md_info_from_type(MBEDTLS_MD_SHA1), 1);
+	mbedtls_md_hmac_starts(&k.hmac, authKey, 20);
+	k.tagLength = 10;    // SRTCP keeps the 80-bit tag in both profiles (RFC 5764 4.1.2)
+}
+
 void OnHandshakeDone(Media* m) {
 	const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&m->ssl);
 	if (!peer) {
@@ -385,6 +435,7 @@ void OnHandshakeDone(Media* m) {
 	}
 	// client key, server key, client salt, server salt. We're the DTLS client, the server's keys decrypt what it sends.
 	SrtpSetup(m->in, keys + 16, keys + 46, tagLength);
+	SrtcpSetup(m->rtcpOut, keys, keys + 32);
 	m->srtpReady = true;
 	m->dtlsConnected = true;
 	Log("DTLS connected in %u ms: %s, SRTP %s, certificate fingerprint verified", Ms() - m->dtlsStart,
@@ -458,6 +509,216 @@ void AnalyzeVideo(Media* m, const unsigned char* payload, size_t length) {
 		nal[0] = (payload[0] & 0xE0) | (payload[1] & 0x1F);
 		memcpy(nal + 1, payload + 2, length >= 5 ? 3 : 0);
 		CountNal(m, nal, length >= 5 ? 4 : 1);
+	}
+}
+
+// ---- RTCP feedback (RFC 3550 receiver reports, RFC 4585 NACK and PLI), sent as SRTCP ----
+
+void SendRtcp(Media* m, unsigned char* p, size_t length) {
+	if (!m->srtpReady)
+		return;
+	uint32_t index = m->rtcpIndex++ & 0x7FFFFFFF;
+	unsigned char iv[16], stream[16];
+	memcpy(iv, m->rtcpOut.salt, 14);
+	iv[14] = iv[15] = 0;
+	for (int i = 0; i < 4; i++)
+		iv[4 + i] ^= p[4 + i];
+	iv[10] ^= (unsigned char)(index >> 24);
+	iv[11] ^= (unsigned char)(index >> 16);
+	iv[12] ^= (unsigned char)(index >> 8);
+	iv[13] ^= (unsigned char)index;
+	size_t offset = 0;
+	mbedtls_aes_crypt_ctr(&m->rtcpOut.aes, length - 8, &offset, iv, stream, p + 8, p + 8);
+	Put32(p + length, 0x80000000 | index);    // E flag: encrypted
+	length += 4;
+	unsigned char mac[20];
+	mbedtls_md_hmac_reset(&m->rtcpOut.hmac);
+	mbedtls_md_hmac_update(&m->rtcpOut.hmac, p, length);
+	mbedtls_md_hmac_finish(&m->rtcpOut.hmac, mac);
+	memcpy(p + length, mac, 10);
+	SendTo(m, p, length + 10, m->target);
+}
+
+// A receiver report for the video stream, the start of every compound packet
+size_t ReceiverReport(Media* m, unsigned char* p) {
+	uint32_t extended = m->cycles + m->highestSeq;
+	uint32_t expected = extended - m->baseSeq + 1;
+	int32_t lost = (int32_t)(expected - m->received);
+	if (lost < 0)
+		lost = 0;
+	uint32_t expectedInterval = expected - m->lastExpected;
+	uint32_t receivedInterval = m->received - m->lastReceived;
+	m->lastExpected = expected;
+	m->lastReceived = m->received;
+	unsigned int fraction = 0;
+	if (expectedInterval && receivedInterval < expectedInterval)
+		fraction = ((expectedInterval - receivedInterval) << 8) / expectedInterval;
+	p[0] = 0x81;
+	p[1] = 201;
+	Put16(p + 2, 7);
+	Put32(p + 4, m->ownSsrc);
+	Put32(p + 8, m->videoSsrc);
+	Put32(p + 12, ((uint32_t)fraction << 24) | ((uint32_t)lost & 0xFFFFFF));
+	Put32(p + 16, extended);
+	Put32(p + 20, 0);    // jitter
+	Put32(p + 24, 0);    // last SR
+	Put32(p + 28, 0);    // delay since last SR
+	return 32;
+}
+
+void SendFeedback(Media* m, bool pli) {
+	if (!m->videoStarted)
+		return;
+	unsigned char p[512];
+	size_t at = ReceiverReport(m, p);
+	DWORD now = Ms();
+	// Generic NACK: a packet id and a bitmask of the 16 after it
+	size_t nackStart = at, entries = 0;
+	at += 12;
+	for (size_t i = 0; i < m->missing.size() && entries < 60; ) {
+		Missing& first = m->missing[i];
+		if (now - first.lastNack < (DWORD)NACK_RETRY_MS || first.tries >= NACK_TRIES) {
+			i++;
+			continue;
+		}
+		uint16_t pid = first.seq;
+		unsigned int mask = 0;
+		first.lastNack = now;
+		first.tries++;
+		size_t j = i + 1;
+		for (; j < m->missing.size(); j++) {
+			uint16_t delta = (uint16_t)(m->missing[j].seq - pid);
+			if (delta == 0 || delta > 16)
+				break;
+			if (now - m->missing[j].lastNack >= (DWORD)NACK_RETRY_MS && m->missing[j].tries < NACK_TRIES) {
+				mask |= 1u << (delta - 1);
+				m->missing[j].lastNack = now;
+				m->missing[j].tries++;
+			}
+		}
+		Put16(p + at, pid);
+		Put16(p + at + 2, mask);
+		at += 4;
+		entries++;
+		m->stats.nacks++;
+		i = j;
+	}
+	if (entries) {
+		p[nackStart] = 0x81;    // FMT 1, generic NACK
+		p[nackStart + 1] = 205;
+		Put16(p + nackStart + 2, (unsigned int)(2 + entries));
+		Put32(p + nackStart + 4, m->ownSsrc);
+		Put32(p + nackStart + 8, m->videoSsrc);
+	} else {
+		at = nackStart;
+	}
+	if (pli) {
+		p[at] = 0x81;    // FMT 1, picture loss indication
+		p[at + 1] = 206;
+		Put16(p + at + 2, 2);
+		Put32(p + at + 4, m->ownSsrc);
+		Put32(p + at + 8, m->videoSsrc);
+		at += 12;
+		m->stats.plis++;
+	}
+	SendRtcp(m, p, at);
+	m->lastReport = now;
+}
+
+void Deliver(Media* m, Slot& slot) {
+	if (m->videoSink)
+		m->videoSink(m->videoContext, slot.data, slot.length, slot.seq, slot.timestamp, slot.marker);
+	slot.used = false;
+}
+
+// Takes a decrypted video payload (from the stream or unwrapped from RTX) into the reorder buffer
+void ReceiveVideo(Media* m, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker,
+	bool retransmitted) {
+	if (length > sizeof(m->slots[0].data))
+		return;
+	if (!m->videoStarted) {
+		m->videoStarted = true;
+		m->deliverSeq = m->highestSeq = seq;
+		m->baseSeq = seq;
+	}
+	int16_t ahead = (int16_t)(seq - m->deliverSeq);
+	if (ahead < 0)
+		return;    // already delivered or given up on
+	if (ahead >= REORDER_SLOTS) {
+		// Far ahead, start over from here
+		for (int i = 0; i < REORDER_SLOTS; i++)
+			m->slots[i].used = false;
+		m->missing.clear();
+		m->deliverSeq = m->highestSeq = seq;
+	}
+	Slot& slot = m->slots[seq % REORDER_SLOTS];
+	if (slot.used && slot.seq == seq)
+		return;    // duplicate
+	slot.used = true;
+	slot.seq = seq;
+	slot.timestamp = timestamp;
+	slot.marker = marker;
+	slot.length = (uint16_t)length;
+	memcpy(slot.data, payload, length);
+	m->received++;
+	if (retransmitted) {
+		m->stats.recovered++;
+		for (size_t i = 0; i < m->missing.size(); i++)
+			if (m->missing[i].seq == seq) {
+				m->missing.erase(m->missing.begin() + i);
+				break;
+			}
+	}
+	int16_t beyond = (int16_t)(seq - m->highestSeq);
+	if (beyond > 0) {
+		for (uint16_t s = (uint16_t)(m->highestSeq + 1); s != seq; s++) {
+			Missing gap;
+			gap.seq = s;
+			gap.lastNack = 0;
+			gap.tries = 0;
+			m->missing.push_back(gap);
+		}
+		if (seq < m->highestSeq)
+			m->cycles += 65536;
+		m->highestSeq = seq;
+	} else if (!retransmitted) {
+		// Arrived late by itself
+		for (size_t i = 0; i < m->missing.size(); i++)
+			if (m->missing[i].seq == seq) {
+				m->missing.erase(m->missing.begin() + i);
+				break;
+			}
+	}
+}
+
+// Hands on packets in order, skips a gap once it has waited too long for it
+void DeliverVideo(Media* m) {
+	if (!m->videoStarted)
+		return;
+	DWORD now = Ms();
+	while (true) {
+		Slot& slot = m->slots[m->deliverSeq % REORDER_SLOTS];
+		if (slot.used && slot.seq == m->deliverSeq) {
+			Deliver(m, slot);
+			m->deliverSeq++;
+			m->stalledSince = 0;
+			continue;
+		}
+		if (m->deliverSeq == (uint16_t)(m->highestSeq + 1))
+			break;    // nothing after it yet
+		if (!m->stalledSince)
+			m->stalledSince = now;
+		if (now - m->stalledSince < (DWORD)GIVE_UP_MS)
+			break;
+		// Waited long enough: give up on the whole gap, up to the next packet that's here
+		while (!(m->slots[m->deliverSeq % REORDER_SLOTS].used && m->slots[m->deliverSeq % REORDER_SLOTS].seq == m->deliverSeq) &&
+			m->deliverSeq != (uint16_t)(m->highestSeq + 1)) {
+			m->stats.unrecovered++;
+			m->deliverSeq++;
+		}
+		while (!m->missing.empty() && (int16_t)(m->missing.front().seq - m->deliverSeq) < 0)
+			m->missing.pop_front();
+		m->stalledSince = 0;
 	}
 }
 
@@ -544,10 +805,14 @@ void HandleRtp(Media* m, unsigned char* p, size_t length) {
 		if (p[1] & 0x80)
 			m->stats.frames++;
 		AnalyzeVideo(m, p + header, end - header);
-		if (m->videoSink)
-			m->videoSink(m->videoContext, p + header, end - header, seq, Get32(p + 4), (p[1] & 0x80) != 0);
+		m->videoSsrc = ssrc;
+		ReceiveVideo(m, p + header, end - header, seq, Get32(p + 4), (p[1] & 0x80) != 0, false);
 	} else if ((int)pt == m->rtxPt) {
+		// RFC 4588: the original sequence number, then the original payload
 		m->stats.rtxPackets++;
+		if (end - header > 2)
+			ReceiveVideo(m, p + header + 2, end - header - 2, (uint16_t)Get16(p + header), Get32(p + 4), (p[1] & 0x80) != 0,
+				true);
 	} else if ((int)pt == m->audioPt) {
 		m->stats.audioPackets++;
 	} else {
@@ -628,6 +893,17 @@ Media* MediaCreate(std::string& error) {
 	m->videoPt = m->rtxPt = m->audioPt = -1;
 	m->videoSink = nullptr;
 	m->videoContext = nullptr;
+	m->slots = new Slot[REORDER_SLOTS];
+	for (int i = 0; i < REORDER_SLOTS; i++)
+		m->slots[i].used = false;
+	m->videoStarted = false;
+	m->deliverSeq = m->highestSeq = 0;
+	m->stalledSince = 0;
+	m->videoSsrc = 0;
+	m->received = m->cycles = m->baseSeq = m->lastExpected = m->lastReceived = 0;
+	RandomBytes(&m->ownSsrc, sizeof(m->ownSsrc));
+	m->rtcpIndex = 0;
+	m->lastPli = m->lastReport = 0;
 	memset(m->ssrcs, 0, sizeof(m->ssrcs));
 	memset(&m->stats, 0, sizeof(m->stats));
 	memset(&m->timer, 0, sizeof(m->timer));
@@ -749,6 +1025,14 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 		}
 		if (m->iceConnected && m->failure.empty())
 			DriveDtls(m);
+		if (m->srtpReady) {
+			DeliverVideo(m);
+			bool nackDue = false;
+			for (size_t i = 0; i < m->missing.size() && !nackDue; i++)
+				nackDue = now - m->missing[i].lastNack >= (DWORD)NACK_RETRY_MS && m->missing[i].tries < NACK_TRIES;
+			if (nackDue || now - m->lastReport >= (DWORD)REPORT_INTERVAL_MS)
+				SendFeedback(m, false);
+		}
 
 		DWORD left = end - Ms();
 		if ((LONG)left < 0)
@@ -766,9 +1050,18 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 					break;
 				HandlePacket(m, buffer, (size_t)received, from);
 			}
+			if (m->srtpReady)
+				DeliverVideo(m);
 		}
 	} while ((LONG)(end - Ms()) > 0);
 	return m->failure.empty();
+}
+
+void MediaRequestKeyframe(Media* m) {
+	if (!m->srtpReady || !m->videoStarted || Ms() - m->lastPli < (DWORD)PLI_INTERVAL_MS)
+		return;
+	m->lastPli = Ms();
+	SendFeedback(m, true);
 }
 
 void MediaSetVideoSink(Media* m, VideoSink sink, void* context) {
@@ -784,7 +1077,10 @@ void MediaDestroy(Media* m) {
 	if (m->srtpReady) {
 		mbedtls_aes_free(&m->in.aes);
 		mbedtls_md_free(&m->in.hmac);
+		mbedtls_aes_free(&m->rtcpOut.aes);
+		mbedtls_md_free(&m->rtcpOut.hmac);
 	}
+	delete[] m->slots;
 	mbedtls_ssl_free(&m->ssl);
 	mbedtls_ssl_config_free(&m->conf);
 	mbedtls_x509_crt_free(&m->cert);
