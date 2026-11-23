@@ -62,6 +62,8 @@ DWORD arrivals[BUFFERS];    // when each picture's last packet came in
 DWORD lastShown, lastArrival;
 int bufferWidth, bufferHeight;
 int newest = -1, reading = -1;
+// The stream's colour signalling, from the decoder
+bool fullRange, bt601, colourLogged;
 unsigned int pictureNumber;
 
 AVCodecContext* context;
@@ -123,6 +125,13 @@ void FinishAccessUnit() {
 
 void StorePicture(DWORD arrived) {
 	int w = context->width, h = context->height;
+	if (!colourLogged) {
+		colourLogged = true;
+		Log("Video: colour range %d (2 = full), matrix %d, primaries %d, transfer %d", (int)context->color_range,
+			(int)context->colorspace, (int)context->color_primaries, (int)context->color_trc);
+		fullRange = context->color_range == AVCOL_RANGE_JPEG || context->pix_fmt == AV_PIX_FMT_YUVJ420P;
+		bt601 = context->colorspace == AVCOL_SPC_SMPTE170M || context->colorspace == AVCOL_SPC_BT470BG;
+	}
 	EnterCriticalSection(&lock);
 	if (w != bufferWidth || h != bufferHeight) {
 		if (reading >= 0) {
@@ -231,7 +240,7 @@ void LogCallback(void*, int level, const char* format, va_list args) {
 
 }  // namespace
 
-bool VideoStart(std::string& error) {
+bool VideoStart(std::string& error, bool deblocking) {
 	static bool once = false;
 	if (!once) {
 		once = true;
@@ -257,11 +266,9 @@ bool VideoStart(std::string& error) {
 	context->thread_count = decodeThreads;
 	context->thread_type = decodeThreads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
 	context->flags2 |= CODEC_FLAG2_FAST;
-	// game:\fastdecode.txt skips the deblocking filter: faster, a little blocky
-	std::string flag;
-	if (ReadFileString("game:\\fastdecode.txt", flag)) {
+	if (!deblocking) {
 		context->skip_loop_filter = AVDISCARD_ALL;
-		Log("Video: deblocking off (fastdecode.txt)");
+		Log("Video: deblocking off");
 	}
 	au.clear();
 	auBroken = auKey = fuActive = haveSeq = false;
@@ -269,6 +276,7 @@ bool VideoStart(std::string& error) {
 	needKeyframe = false;
 	memset(&stats, 0, sizeof(stats));
 	lastShown = lastArrival = 0;
+	colourLogged = fullRange = bt601 = false;
 	stopping = false;
 	decoderThread = CreateThread(nullptr, 256 * 1024, DecodeThread, codec, CREATE_SUSPENDED, nullptr);
 	// It mostly waits on FFmpeg's threads, so it shares the first core with the renderer and leaves the third to them
@@ -387,6 +395,8 @@ bool VideoLockFrame(VideoFrame& frame, unsigned int after) {
 	frame.width = bufferWidth;
 	frame.height = bufferHeight;
 	frame.number = numbers[chosen];
+	frame.fullRange = fullRange;
+	frame.bt601 = bt601;
 	unsigned char* base = buffers[reading];
 	frame.planes[0] = base;
 	frame.planes[1] = base + bufferWidth * bufferHeight;

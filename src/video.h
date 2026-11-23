@@ -4,7 +4,8 @@
 
 // H.264 from the stream to pictures: RTP depacketizing (RFC 6184) on the network thread, FFmpeg decoding on a thread
 // of its own, and the newest picture handed to the renderer.
-bool VideoStart(std::string& error);
+// deblocking off skips H.264's deblocking filter: faster decoding, blocky picture
+bool VideoStart(std::string& error, bool deblocking);
 void VideoStop();
 
 // Network thread: one decrypted RTP payload of the video stream
@@ -36,6 +37,8 @@ struct VideoFrame {
 	const unsigned char* planes[3];
 	int pitches[3];
 	unsigned int number;    // counts up with every new picture
+	bool fullRange;         // 0-255 levels instead of video levels (16-235)
+	bool bt601;             // BT.601 colour matrix instead of BT.709
 };
 bool VideoLockFrame(VideoFrame& frame, unsigned int after);
 // Render thread: how long a whole frame took, Present included

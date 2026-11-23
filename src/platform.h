@@ -34,3 +34,5 @@ bool WriteFileString(const char* path, const std::string& text);
 extern volatile bool g_quitRequested;
 // Set by the worker while a stream runs: Back belongs to the game then, Back+Start quits
 extern volatile bool g_streaming;
+// Set by the worker when it's done with a game: the app restarts itself into the game list instead of quitting
+extern volatile bool g_relaunch;

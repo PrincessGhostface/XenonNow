@@ -12,18 +12,21 @@
 #include "video.h"
 #include "audio.h"
 #include "sctp.h"
+#include "overlay.h"
+
+#include "settings.h"
+#include "catalog.h"
 
 namespace {
 // 960x544 has 43% fewer pixels than 1280x720 for the console to decode, so each picture reaches the screen sooner;
-// the GPU scales it up. game:\hd.txt asks for 1280x720 instead.
+// the GPU scales it up. The settings screen picks 1280x720 instead.
 int streamWidth = 960, streamHeight = 544;
+Settings settings;
 
-void ChooseResolution() {
-	std::string flag;
-	if (ReadFileString("game:\\hd.txt", flag)) {
-		streamWidth = 1280;
-		streamHeight = 720;
-	}
+void ApplySettings() {
+	settings = SettingsLoad();
+	streamWidth = settings.hd ? 1280 : 960;
+	streamHeight = settings.hd ? 720 : 544;
 }
 }  // namespace
 #include "input.h"
@@ -45,7 +48,6 @@ const char* UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (
 const char* SIGNALING_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 const char* ORIGIN = "https://play.geforcenow.com";
 const char* CLOUDMATCH = "https://prod.cloudmatchbeta.nvidiagrid.net";
-const char* DEFAULT_APP_ID = "100013311";   // Fortnite, free to play
 
 const char* TOKENS_PATH = "game:\\tokens.json";
 const char* DEVICE_ID_PATH = "game:\\device_id.txt";
@@ -635,6 +637,10 @@ struct InputPump {
 	unsigned int sent;
 };
 
+bool SendInputPacket(void* media, const std::string& packet) {
+	return MediaSendInput((Media*)media, packet);
+}
+
 void PumpInput(Media* media, InputPump& pump) {
 	if (!MediaInputReady(media))
 		return;
@@ -649,10 +655,13 @@ void PumpInput(Media* media, InputPump& pump) {
 		found = XInputGetState(i, &state) == ERROR_SUCCESS;
 	if (!found)
 		memset(&state, 0, sizeof(state));
-	bool changed = !pump.haveLast || memcmp(&pump.last, &state.Gamepad, sizeof(state.Gamepad)) != 0;
+	// The overlay takes the controller for its menu, the cursor and the keyboard, and says what the game's pad sees
+	XINPUT_GAMEPAD game;
+	OverlayHandle(state.Gamepad, pump.encoder, SendInputPacket, media, game);
+	bool changed = !pump.haveLast || memcmp(&pump.last, &game, sizeof(game)) != 0;
 	if (changed || now - pump.lastSent >= 100) {
-		if (MediaSendInput(media, InputGamepad(pump.encoder, 0, 1, state.Gamepad))) {
-			pump.last = state.Gamepad;
+		if (MediaSendInput(media, InputGamepad(pump.encoder, 0, 1, game))) {
+			pump.last = game;
 			pump.haveLast = true;
 			pump.lastSent = now;
 			pump.sent++;
@@ -686,7 +695,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	}
 	MediaSetRemote(media, offer.ufrag, offer.pwd, offer.fingerprint, offer.videoPt, offer.rtxPt, offer.audioPt);
 	MediaSetTransportCc(media, offer.twccId);
-	if (!VideoStart(error)) {
+	if (!VideoStart(error, settings.deblocking)) {
 		Log("Video: %s", error.c_str());
 		MediaDestroy(media);
 		media = nullptr;
@@ -704,6 +713,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	pump.lastSent = pump.lastHeartbeat = 0;
 	pump.sent = 0;
 	MediaSetInput(media, &pump.encoder);
+	OverlayReset(streamWidth, streamHeight);
 
 	Answer answer;
 	answer.ufrag = MediaUfrag(media);
@@ -712,7 +722,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	answer.width = streamWidth;
 	answer.height = streamHeight;
 	answer.fps = 30;
-	answer.maxKbps = 8000;
+	answer.maxKbps = settings.maxKbps;
 	std::string answerSdp = BuildAnswer(offer, answer);
 	WriteFileString("game:\\answer.sdp", answerSdp);
 	SignalingSendPeer(sig, "{\"type\":\"answer\",\"sdp\":" + JsonQuote(answerSdp) + ",\"nvstSdp\":" +
@@ -820,30 +830,63 @@ void GfnRun() {
 	if (!EnsureSignedIn(tokens))
 		return UiSetStatus("Not signed in");
 
-	std::string appId;
-	if (!ReadFileString("game:\\appid.txt", appId) || appId.empty())
-		appId = DEFAULT_APP_ID;
-	while (!appId.empty() && (appId[appId.size() - 1] == '\r' || appId[appId.size() - 1] == '\n' || appId[appId.size() - 1] == ' '))
-		appId.erase(appId.size() - 1);
+	// The game list
+	std::string jwt = tokens.id.empty() ? tokens.access : tokens.id;
+	UiSetStatus("Loading your games");
+	std::string vpcId = CatalogVpcId(jwt);
+	static std::vector<Game> library, all;
+	bool allLoaded = false;
+	std::string error;
+	if (!CatalogFetch(jwt, vpcId, true, 2000, library, error))
+		Log("Catalog: the library didn't load: %s", error.c_str());
+	MenuResult choice;
+	while (true) {
+		UiSetStatus("Choose a game");
+		choice = UiChooseGame(&library, &all, allLoaded);
+		if (choice.action != MENU_LOAD_ALL)
+			break;
+		UiSetStatus("Loading all games");
+		error.clear();
+		if (!CatalogFetch(jwt, vpcId, false, 1000, all, error))
+			Log("Catalog: all games didn't load: %s", error.c_str());
+		allLoaded = true;
+	}
+	if (choice.action == MENU_QUIT) {
+		g_quitRequested = true;
+		return;
+	}
+	if (choice.action == MENU_SIGN_OUT) {
+		DeleteFileA(TOKENS_PATH);
+		Log("Signed out");
+		g_relaunch = true;
+		g_quitRequested = true;
+		return;
+	}
+	std::string appId = choice.appId;
+	// From here on the game list comes back by restarting the app, for a clean decoder and network state
+	g_relaunch = true;
 
 	std::string clientId = NewUuid();
-	ChooseResolution();
-	Log("Creating a session for app %s at %dx%d, 30 fps", appId.c_str(), streamWidth, streamHeight);
-	UiSetStatus("Asking GeForce NOW for a session");
+	ApplySettings();
+	Log("Creating a session for %s (app %s) at %dx%d, 30 fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
+		streamWidth, streamHeight, settings.maxKbps);
+	char starting[160];
+	_snprintf(starting, sizeof(starting), "Starting %s", choice.title.c_str());
+	starting[sizeof(starting) - 1] = 0;
+	UiSetStatus(starting);
 	HttpResponse response;
-	std::string error;
 	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
 	if (!HttpRequest("POST", std::string(CLOUDMATCH) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
 		SessionBody(appId, streamWidth, streamHeight, 30), "application/json", response, error)) {
 		Log("Session request failed: %s", error.c_str());
-		return UiSetStatus("Session request failed");
+		return UiSetStatus("The session request failed, see the log. Press A for the game list.");
 	}
 	Json* reply = JsonParse(response.body);
 	std::string sessionId = JsonString(JsonGet(reply, "session"), "sessionId");
 	if (response.status != 200 || JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") != 1 || sessionId.empty()) {
 		Log("Session refused: HTTP %d %s", response.status, StatusText(reply).c_str());
 		JsonFree(reply);
-		return UiSetStatus("GeForce NOW refused the session, see the log");
+		return UiSetStatus("GeForce NOW refused the session, see the log. Press A for the game list.");
 	}
 	JsonFree(reply);
 	Log("Session %.8s created", sessionId.c_str());
@@ -913,8 +956,8 @@ void GfnRun() {
 	AudioStop();
 	VideoStop();
 	if (passed)
-		UiSetStatus("Milestone 3 done: the stream was shown. Press Back to quit.");
+		UiSetStatus("The stream ended. Press A for the game list.");
 	else
-		UiSetStatus(sig.offer.empty() ? "No offer from the cloud PC, see the log. Press Back to quit." :
-			"The stream didn't start, see the log. Press Back to quit.");
+		UiSetStatus(sig.offer.empty() ? "No offer from the cloud PC, see the log. Press A for the game list." :
+			"The stream didn't start, see the log. Press A for the game list.");
 }

@@ -1,6 +1,11 @@
 #pragma once
+#include "platform.h"
+#include "catalog.h"
+#include <string>
+#include <vector>
 
-// A text screen on Direct3D: a title, a status line, the sign-in code when there is one, and the log
+// A text screen on Direct3D: a title, a status line, the sign-in code when there is one, and the log; or the game list
+// and settings menus
 bool UiInit();
 void UiFrame();
 
@@ -8,3 +13,20 @@ void UiFrame();
 void UiSetStatus(const char* status);
 void UiShowCode(const char* url, const char* code);
 void UiHideCode();
+
+// The game list. The worker calls UiChooseGame and waits while the render thread runs the menu from controller input
+// (UiInput). The lists stay the worker's and unchanged while it waits.
+enum MenuAction {
+	MENU_PLAY,        // appId and title are set
+	MENU_LOAD_ALL,    // the All games tab was opened before that list was fetched
+	MENU_SIGN_OUT,
+	MENU_QUIT
+};
+struct MenuResult {
+	MenuAction action;
+	std::string appId, title;
+};
+MenuResult UiChooseGame(const std::vector<Game>* library, const std::vector<Game>* all, bool allLoaded);
+// Render thread: whether the menu has the controller, and the first connected controller's state each frame
+bool UiMenuActive();
+void UiInput(const XINPUT_GAMEPAD& pad);

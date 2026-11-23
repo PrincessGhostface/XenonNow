@@ -1,6 +1,7 @@
 #include "platform.h"
 #include "ui.h"
 #include "gfn.h"
+#include <string.h>
 
 static volatile bool workerDone = false;
 
@@ -20,18 +21,44 @@ void __cdecl main() {
 	// The worker's network calls block, keep it off the thread that draws
 	XSetThreadProcessor(worker, 2);
 
+	DWORD comboSince = 0;
 	while (true) {
 		UiFrame();
-		bool back = false;
+		bool back = false, a = false, havePad = false, comboHeld = false;
+		XINPUT_GAMEPAD pad;
+		memset(&pad, 0, sizeof(pad));
 		for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
 			XINPUT_STATE state;
 			if (XInputGetState(i, &state) != ERROR_SUCCESS)
 				continue;
+			if (!havePad) {
+				pad = state.Gamepad;
+				havePad = true;
+			}
 			WORD buttons = state.Gamepad.wButtons;
-			// During a stream Back is the game's, quitting takes Back and Start together
-			if ((buttons & XINPUT_GAMEPAD_BACK) && (!g_streaming || (buttons & XINPUT_GAMEPAD_START)))
+			// During a stream Back is the game's and Back + Start opens the overlay menu (overlay.cpp), which exits the
+			// game. Holding Back + Start for 3 s quits even when the overlay can't run.
+			bool combo = (buttons & XINPUT_GAMEPAD_BACK) && (buttons & XINPUT_GAMEPAD_START);
+			if (combo)
+				comboHeld = true;
+			if ((buttons & XINPUT_GAMEPAD_BACK) && !g_streaming)
 				back = true;
+			if (buttons & XINPUT_GAMEPAD_A)
+				a = true;
 		}
+		if (!comboHeld || !g_streaming)
+			comboSince = 0;
+		else if (!comboSince)
+			comboSince = Ms();
+		else if (Ms() - comboSince >= 3000)
+			back = true;
+		// The game list and settings take the controller while they're shown
+		UiInput(pad);
+		if (UiMenuActive())
+			continue;
+		// After a game: straight back to the list when the player quit it, otherwise once the message was read
+		if (workerDone && g_relaunch && (g_quitRequested || back || a))
+			break;
 		if (back && !g_quitRequested) {
 			g_quitRequested = true;
 			if (!workerDone) {
@@ -43,5 +70,7 @@ void __cdecl main() {
 			break;
 	}
 	LogFlush();
+	if (g_relaunch)
+		XLaunchNewImage("game:\\default.xex", 0);
 	XLaunchNewImage(XLAUNCH_KEYWORD_DEFAULT_APP, 0);
 }

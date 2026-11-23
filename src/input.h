@@ -14,3 +14,17 @@ void InputInit(InputEncoder& encoder);
 bool InputHandshake(InputEncoder& encoder, const unsigned char* data, size_t length);
 std::string InputHeartbeat(const InputEncoder& encoder);
 std::string InputGamepad(const InputEncoder& encoder, int controller, unsigned int bitmap, const XINPUT_GAMEPAD& pad);
+
+// Mouse and keyboard for the cloud PC's desktop. Movement is relative (the protocol has no absolute position).
+enum MouseButton { MOUSE_LEFT = 1, MOUSE_MIDDLE = 2, MOUSE_RIGHT = 3 };
+std::string InputMouseMove(const InputEncoder& encoder, int dx, int dy);
+std::string InputMouseButton(const InputEncoder& encoder, MouseButton button, bool down);
+
+// A Windows virtual key with its set 1 scancode; modifiers 1 is Shift
+struct KeyStroke {
+	unsigned int keycode, scancode, modifiers;
+};
+const unsigned int KEY_SHIFT = 0x01;
+std::string InputKey(const InputEncoder& encoder, const KeyStroke& key, bool down);
+// The key that types an ASCII character on a US layout, false if there's none
+bool InputKeyForChar(char character, KeyStroke& key);
