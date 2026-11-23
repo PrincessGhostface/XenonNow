@@ -33,4 +33,9 @@ bool MediaDtlsConnected(Media* media);
 const MediaStats& MediaGetStats(Media* media);
 const std::string& MediaFailure(Media* media);
 
+// Called on the polling thread with each decrypted video RTP payload, in arrival order
+typedef void (*VideoSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp,
+	bool marker);
+void MediaSetVideoSink(Media* media, VideoSink sink, void* context);
+
 void MediaDestroy(Media* media);

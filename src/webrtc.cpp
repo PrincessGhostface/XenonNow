@@ -78,6 +78,9 @@ struct Media {
 	SsrcState ssrcs[MAX_SSRCS];
 	bool spsLogged;
 
+	VideoSink videoSink;
+	void* videoContext;
+
 	MediaStats stats;
 	std::string failure;
 };
@@ -541,6 +544,8 @@ void HandleRtp(Media* m, unsigned char* p, size_t length) {
 		if (p[1] & 0x80)
 			m->stats.frames++;
 		AnalyzeVideo(m, p + header, end - header);
+		if (m->videoSink)
+			m->videoSink(m->videoContext, p + header, end - header, seq, Get32(p + 4), (p[1] & 0x80) != 0);
 	} else if ((int)pt == m->rtxPt) {
 		m->stats.rtxPackets++;
 	} else if ((int)pt == m->audioPt) {
@@ -621,6 +626,8 @@ Media* MediaCreate(std::string& error) {
 	m->srtpReady = false;
 	m->spsLogged = false;
 	m->videoPt = m->rtxPt = m->audioPt = -1;
+	m->videoSink = nullptr;
+	m->videoContext = nullptr;
 	memset(m->ssrcs, 0, sizeof(m->ssrcs));
 	memset(&m->stats, 0, sizeof(m->stats));
 	memset(&m->timer, 0, sizeof(m->timer));
@@ -762,6 +769,11 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 		}
 	} while ((LONG)(end - Ms()) > 0);
 	return m->failure.empty();
+}
+
+void MediaSetVideoSink(Media* m, VideoSink sink, void* context) {
+	m->videoSink = sink;
+	m->videoContext = context;
 }
 
 void MediaDestroy(Media* m) {

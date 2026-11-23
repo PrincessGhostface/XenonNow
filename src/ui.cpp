@@ -1,5 +1,6 @@
 #include "ui.h"
 #include "platform.h"
+#include "video.h"
 #include <xgraphics.h>
 #include <d3dx9.h>
 #include <stdio.h>
@@ -70,6 +71,10 @@ D3DVertexShader* vertexShader;
 D3DPixelShader* pixelShader;
 D3DTexture* textures[2];
 int nextTexture;
+D3DPixelShader* yuvShader;
+D3DTexture* videoTextures[2][3];    // two sets of Y, U, V planes, drawn alternately
+int videoWidth, videoHeight, videoSet = -1;
+unsigned int videoNumber;
 DWORD canvas[CANVAS_W * CANVAS_H];
 
 CRITICAL_SECTION stateLock;
@@ -83,6 +88,18 @@ const char vsSource[] =
 const char psSource[] =
 	"sampler canvas : register(s0);\n"
 	"float4 main(float2 uv : TEXCOORD0) : COLOR { return float4(tex2D(canvas, uv).rgb, 1); }\n";
+
+// Limited range BT.709 to RGB, the stream's colour space
+const char yuvSource[] =
+	"sampler y : register(s0);\n"
+	"sampler u : register(s1);\n"
+	"sampler v : register(s2);\n"
+	"float4 main(float2 uv : TEXCOORD0) : COLOR {\n"
+	"  float Y = (tex2D(y, uv).r - 0.0625) * 1.164;\n"
+	"  float U = tex2D(u, uv).r - 0.5;\n"
+	"  float V = tex2D(v, uv).r - 0.5;\n"
+	"  return float4(Y + 1.793 * V, Y - 0.213 * U - 0.533 * V, Y + 2.112 * U, 1);\n"
+	"}\n";
 
 ID3DXBuffer* Compile(const char* source, const char* profile) {
 	ID3DXBuffer* code = nullptr;
@@ -119,7 +136,7 @@ int Text(int x, int y, const char* text, DWORD color, int scale) {
 void DrawCanvas() {
 	Fill(0, 0, CANVAS_W, CANVAS_H, BACKGROUND);
 	Text(12, 10, "gfn360", ACCENT, 2);
-	Text(92, 14, "GeForce NOW for Xbox 360, milestone 1", DIM, 1);
+	Text(92, 14, "GeForce NOW for Xbox 360, milestone 3", DIM, 1);
 
 	EnterCriticalSection(&stateLock);
 	char statusCopy[160], urlCopy[200], codeCopy[32];
@@ -183,16 +200,14 @@ bool UiInit() {
 	if (!code || FAILED(device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &pixelShader)))
 		return false;
 	code->Release();
+	code = Compile(yuvSource, "ps_3_0");
+	if (!code || FAILED(device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &yuvShader)))
+		return false;
+	code->Release();
 	for (int i = 0; i < 2; i++)
 		if (FAILED(device->CreateTexture(CANVAS_W, CANVAS_H, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &textures[i], nullptr)))
 			return false;
 
-	// Nearest filtering keeps the font sharp at exactly 2x
-	device->SetSamplerState(0, D3DSAMP_MINFILTER, D3DTEXF_POINT);
-	device->SetSamplerState(0, D3DSAMP_MAGFILTER, D3DTEXF_POINT);
-	device->SetSamplerState(0, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
-	device->SetSamplerState(0, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
-	device->SetSamplerState(0, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
 	device->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
 	device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
 	device->SetRenderState(D3DRS_ZENABLE, FALSE);
@@ -200,27 +215,96 @@ bool UiInit() {
 	return true;
 }
 
-void UiFrame() {
-	DrawCanvas();
-	D3DTexture* texture = textures[nextTexture];
-	nextTexture ^= 1;
-	// The texture written now was last drawn two frames ago, wait until the GPU is done with it
-	device->BlockUntilIdle();
+namespace {
+
+void CopyPlane(D3DTexture* texture, const unsigned char* source, int pitch, int width, int height) {
 	D3DLOCKED_RECT locked;
-	if (SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0))) {
-		for (int y = 0; y < CANVAS_H; y++)
-			memcpy((BYTE*)locked.pBits + y * locked.Pitch, canvas + y * CANVAS_W, CANVAS_W * 4);
-		texture->UnlockRect(0);
+	if (FAILED(texture->LockRect(0, &locked, nullptr, 0)))
+		return;
+	for (int y = 0; y < height; y++)
+		memcpy((BYTE*)locked.pBits + y * locked.Pitch, source + y * pitch, width);
+	texture->UnlockRect(0);
+}
+
+// Uploads the newest decoded picture when there is one, returns false while there's no video yet
+bool UploadVideo() {
+	VideoFrame frame;
+	if (!VideoLockFrame(frame))
+		return videoSet >= 0;
+	if (frame.width != videoWidth || frame.height != videoHeight) {
+		for (int set = 0; set < 2; set++)
+			for (int plane = 0; plane < 3; plane++) {
+				if (videoTextures[set][plane])
+					videoTextures[set][plane]->Release();
+				int divisor = plane ? 2 : 1;
+				device->CreateTexture(frame.width / divisor, frame.height / divisor, 1, 0, D3DFMT_LIN_L8, 0,
+					&videoTextures[set][plane], nullptr);
+			}
+		videoWidth = frame.width;
+		videoHeight = frame.height;
+		videoSet = -1;
+		videoNumber = 0;
+	}
+	if (frame.number != videoNumber) {
+		int set = videoSet < 0 ? 0 : videoSet ^ 1;
+		for (int plane = 0; plane < 3; plane++) {
+			int divisor = plane ? 2 : 1;
+			if (videoTextures[set][plane])
+				CopyPlane(videoTextures[set][plane], frame.planes[plane], frame.pitches[plane], frame.width / divisor,
+					frame.height / divisor);
+		}
+		videoSet = set;
+		videoNumber = frame.number;
+	}
+	VideoUnlockFrame();
+	return videoSet >= 0;
+}
+
+void SetSampling(int sampler, D3DTEXTUREFILTERTYPE filter) {
+	device->SetSamplerState(sampler, D3DSAMP_MINFILTER, filter);
+	device->SetSamplerState(sampler, D3DSAMP_MAGFILTER, filter);
+	device->SetSamplerState(sampler, D3DSAMP_MIPFILTER, D3DTEXF_NONE);
+	device->SetSamplerState(sampler, D3DSAMP_ADDRESSU, D3DTADDRESS_CLAMP);
+	device->SetSamplerState(sampler, D3DSAMP_ADDRESSV, D3DTADDRESS_CLAMP);
+}
+
+}  // namespace
+
+void UiFrame() {
+	// Textures written now were last drawn two frames ago, wait until the GPU is done with them
+	device->BlockUntilIdle();
+	bool video = UploadVideo();
+	D3DTexture* texture = nullptr;
+	if (!video) {
+		DrawCanvas();
+		texture = textures[nextTexture];
+		nextTexture ^= 1;
+		D3DLOCKED_RECT locked;
+		if (SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0))) {
+			for (int y = 0; y < CANVAS_H; y++)
+				memcpy((BYTE*)locked.pBits + y * locked.Pitch, canvas + y * CANVAS_W, CANVAS_W * 4);
+			texture->UnlockRect(0);
+		}
 	}
 
 	Vertex quad[4] = {
 		{ -1, 1, 0, 0 }, { 1, 1, 1, 0 }, { -1, -1, 0, 1 }, { 1, -1, 1, 1 },
 	};
-	device->Clear(0, nullptr, D3DCLEAR_TARGET, BACKGROUND, 1.0f, 0);
+	device->Clear(0, nullptr, D3DCLEAR_TARGET, video ? 0xFF000000 : BACKGROUND, 1.0f, 0);
 	device->SetVertexDeclaration(declaration);
 	device->SetVertexShader(vertexShader);
-	device->SetPixelShader(pixelShader);
-	device->SetTexture(0, texture);
+	if (video) {
+		device->SetPixelShader(yuvShader);
+		for (int plane = 0; plane < 3; plane++) {
+			SetSampling(plane, D3DTEXF_LINEAR);
+			device->SetTexture(plane, videoTextures[videoSet][plane]);
+		}
+	} else {
+		// Nearest filtering keeps the font sharp at exactly 2x
+		SetSampling(0, D3DTEXF_POINT);
+		device->SetPixelShader(pixelShader);
+		device->SetTexture(0, texture);
+	}
 	device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex));
 	device->Present(nullptr, nullptr, nullptr, nullptr);
 }

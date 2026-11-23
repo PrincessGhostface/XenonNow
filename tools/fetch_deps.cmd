@@ -16,3 +16,19 @@ if errorlevel 1 exit /b 1
 git -C "%ROOT%" apply -p1 --directory=deps/mbedtls-2.28.10 tools/mbedtls-2.28.10-c89.patch
 if errorlevel 1 (echo Applying the C89 patch failed & exit /b 1)
 echo mbedTLS 2.28.10 in %DEPS%\mbedtls-2.28.10
+
+rem FFmpeg 1.2 converted to C89 with Xbox 360 threading, from XBMC-360 at a fixed commit: only libraries\ffmpeg is
+rem checked out. tools\build_ffmpeg.py builds it. LGPL-2.1 (CONFIG_GPL is off).
+set "XBMC=%DEPS%\XBMC-360"
+set "XBMC_COMMIT=20658be9228c7d433300e498f4fd5804a052a275"
+if exist "%XBMC%\libraries\ffmpeg\libavcodec\h264.c" goto :ffmpeg_done
+if exist "%XBMC%" rmdir /s /q "%XBMC%"
+git init -q "%XBMC%"
+git -C "%XBMC%" remote add origin https://github.com/brentdc-nz/XBMC-360.git
+git -C "%XBMC%" sparse-checkout set --no-cone /libraries/ffmpeg/
+git -C "%XBMC%" fetch -q --depth 1 --filter=blob:none origin %XBMC_COMMIT%
+if errorlevel 1 exit /b 1
+git -C "%XBMC%" -c advice.detachedHead=false checkout -q FETCH_HEAD
+if errorlevel 1 exit /b 1
+:ffmpeg_done
+echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg

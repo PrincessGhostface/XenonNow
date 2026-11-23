@@ -9,6 +9,7 @@
 #include "ui.h"
 #include "sdp.h"
 #include "webrtc.h"
+#include "video.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <vector>
@@ -547,12 +548,20 @@ bool ParseCandidate(const std::string& line, IN_ADDR& address, int& port) {
 void LogMediaStats(Media* media, DWORD since) {
 	const MediaStats& st = MediaGetStats(media);
 	DWORD seconds = (Ms() - since) / 1000;
-	Log("Media: %u packets, %u kbit/s, video %u (rtx %u), audio %u, rtcp %u, auth failures %u, SPS %u PPS %u IDR %u, frames %u",
+	Log("Media: %u packets, %u kbit/s, video %u (rtx %u), audio %u, rtcp %u, auth failures %u, IDR %u",
 		st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.rtxPackets, st.audioPackets, st.rtcp,
-		st.authFailures, st.sps, st.pps, st.idr, st.frames);
+		st.authFailures, st.idr);
+	VideoStats v = VideoGetStats();
+	Log("Video: %u frames in, %u decoded (%u keyframes), %u dropped, %u packets lost, %u errors, decode %u ms avg %u max",
+		v.accessUnits, v.decoded, v.keyframes, v.dropped, v.lostPackets, v.decodeErrors,
+		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax);
 }
 
-// Milestone 2: answer the offer, connect ICE and DTLS, then receive and decrypt the stream for a while
+void OnVideoPayload(void*, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker) {
+	VideoPacket(payload, length, seq, timestamp, marker);
+}
+
+// Answers the offer, connects ICE and DTLS, then streams until Back is pressed or the cloud PC ends it
 bool RunMedia(Signaling& sig, const std::string& host) {
 	Offer offer;
 	std::string error;
@@ -569,6 +578,12 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 		return false;
 	}
 	MediaSetRemote(media, offer.ufrag, offer.pwd, offer.fingerprint, offer.videoPt, offer.rtxPt, offer.audioPt);
+	if (!VideoStart(error)) {
+		Log("Video: %s", error.c_str());
+		MediaDestroy(media);
+		return false;
+	}
+	MediaSetVideoSink(media, OnVideoPayload, nullptr);
 
 	Answer answer;
 	answer.ufrag = MediaUfrag(media);
@@ -623,34 +638,33 @@ bool RunMedia(Signaling& sig, const std::string& host) {
 			lastStats = connectedAt;
 			UiSetStatus("Receiving the stream");
 		}
-		if (connectedAt && Ms() - lastStats >= 2000) {
+		if (connectedAt && Ms() - lastStats >= 5000) {
 			LogMediaStats(media, connectedAt);
 			lastStats = Ms();
 		}
-		if (connectedAt && Ms() - connectedAt > 20000)
-			break;
 		if (!connectedAt && Ms() - start > 45000) {
 			Log("Media: no connection after 45 s");
 			ok = false;
 			break;
 		}
 	}
-	const MediaStats& st = MediaGetStats(media);
 	if (connectedAt)
 		LogMediaStats(media, connectedAt);
-	bool passed = ok && st.idr > 0 && st.videoPackets > 0;
+	VideoStats v = VideoGetStats();
+	bool passed = v.decoded > 0;
 	if (passed)
-		Log("Milestone 2 passed: decrypted H.264 with a keyframe");
+		Log("Milestone 3 passed: %u pictures decoded and shown", v.decoded);
 	else
-		Log("Milestone 2 not reached: %s", MediaFailure(media).empty() ? "no keyframe seen" : MediaFailure(media).c_str());
+		Log("Milestone 3 not reached: %s", MediaFailure(media).empty() ? "no picture decoded" : MediaFailure(media).c_str());
 	MediaDestroy(media);
+	VideoStop();
 	return passed;
 }
 
 }  // namespace
 
 void GfnRun() {
-	Log("gfn360 milestone 2: sign in, session, signalling, ICE, DTLS-SRTP");
+	Log("gfn360 milestone 3: stream and show the video, Back quits");
 	UiSetStatus("Starting the network");
 	if (!NetInit())
 		return UiSetStatus("No network, check the cable and restart");
@@ -745,7 +759,7 @@ void GfnRun() {
 		WsClose(sig.ws);
 	EndSession(tokens, sessionId, clientId);
 	if (passed)
-		UiSetStatus("Milestone 2 done: the stream was decrypted. Press Back to quit.");
+		UiSetStatus("Milestone 3 done: the stream was shown. Press Back to quit.");
 	else
 		UiSetStatus(sig.offer.empty() ? "No offer from the cloud PC, see the log. Press Back to quit." :
 			"The stream didn't start, see the log. Press Back to quit.");

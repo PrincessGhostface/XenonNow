@@ -1,7 +1,7 @@
 # gfn360
 
-An unofficial GeForce NOW client for the Xbox 360 (BadUpdate / RGH, dashboard XEX). Work in progress: nothing runs on
-the console yet.
+An unofficial GeForce NOW client for the Xbox 360 (BadUpdate / RGH, dashboard XEX). Work in progress: it signs in,
+starts a session and shows the game's video on the TV. There is no controller input or sound yet.
 
 Not affiliated with NVIDIA. You need your own NVIDIA account. NVIDIA's terms of use don't allow unofficial clients,
 so use a spare account.
@@ -9,4 +9,37 @@ so use a spare account.
 - `docs/FEASIBILITY.md`: how GeForce NOW works, what the 360 can do, the plan and milestones
 - `tools/gfnproto.py`: PC prototype of milestone 1 (sign-in, session, signalling offer), Python standard library only
 
-Tokens and session dumps go to `secrets/` and `build/`, which git ignores.
+Tokens and session dumps go to `secrets/` and `build/`, which git ignores. On the console the login is saved as
+`tokens.json` next to the XEX.
+
+## Status
+
+| Milestone | State |
+|---|---|
+| 1. Sign-in, session, signalling offer | works on the console |
+| 2. ICE, DTLS-SRTP, decrypted H.264 | works on the console |
+| 3. Decoding and showing the video | works on the console, about 22 ms per 720p frame |
+| 4. Sound (Opus) | to do |
+| 5. Controller input (data channel) | to do |
+| 6. An app around it (game list, settings) | to do |
+
+## Building
+
+Needs the Xbox 360 SDK (`XDK`, default `D:\XDK\full\XDK`), Python 3 and git.
+
+```
+tools\fetch_deps.cmd
+python -I tools\build_ffmpeg.py
+build.cmd
+```
+
+Output: `build\gfn360.xex`. Copy it to the console as `gfn360\default.xex` and launch it from the dashboard or
+XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
+builds over the network on consoles running xbdm.
+
+## Third-party code
+
+- mbedTLS 2.28.10 (Apache-2.0), with `tools/mbedtls-2.28.10-c89.patch` for the SDK's C89 compiler
+- FFmpeg 1.2 from XBMC-360 (LGPL-2.1), only the H.264 decoder is used
+- pthreads-win32, Xbox port (LGPL-2.1), from the same XBMC-360 folder
+- Protocol details follow OpenNOW-vita (MPL-2.0)

@@ -13,7 +13,9 @@ set "ROOT=%~dp0"
 set "SRC=%ROOT%src"
 set "MBED=%ROOT%deps\mbedtls-2.28.10"
 set "OUT=%ROOT%build"
+set "FFMPEG=%ROOT%deps\XBMC-360\libraries\ffmpeg"
 if not exist "%MBED%\library\ssl_tls.c" (echo mbedTLS missing, run tools\fetch_deps.cmd & goto :fail)
+if not exist "%OUT%\ffmpeg\avcodec.lib" (echo FFmpeg missing, run tools\fetch_deps.cmd and python -I tools\build_ffmpeg.py & goto :fail)
 if not exist "%OUT%\mbedtls-2.28.10" mkdir "%OUT%\mbedtls-2.28.10"
 if not exist "%OUT%\obj" mkdir "%OUT%\obj"
 
@@ -30,12 +32,13 @@ if errorlevel 1 goto :fail
 
 :app
 echo Building gfn360
-cl %CFLAGS% /TP /EHsc %MBEDDEFS% /Fo"%OUT%\obj\\" /Fd"%OUT%\obj\gfn360.pdb" "%SRC%\*.cpp"
+cl %CFLAGS% /TP /EHsc %MBEDDEFS% /I "%FFMPEG%" /Fo"%OUT%\obj\\" /Fd"%OUT%\obj\gfn360.pdb" "%SRC%\*.cpp"
 if errorlevel 1 goto :fail
 
 rem /XEX:NO stops link from running imagexex itself, it needs xex.xml for the InsecureSockets privilege
 link /nologo /XEX:NO /DEBUG /RELEASE /OPT:REF /OPT:ICF /OUT:"%OUT%\gfn360.exe" /PDB:"%OUT%\gfn360.pdb" ^
    "%OUT%\obj\*.obj" "%OUT%\mbedtls-2.28.10.lib" ^
+   "%OUT%\ffmpeg\avcodec.lib" "%OUT%\ffmpeg\avutil.lib" "%OUT%\ffmpeg\pthreads.lib" ^
    xapilib.lib xboxkrnl.lib xnet.lib d3d9.lib d3dx9.lib xgraphics.lib xinput2.lib
 if errorlevel 1 goto :fail
 
