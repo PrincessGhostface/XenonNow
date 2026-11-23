@@ -37,7 +37,7 @@ Output: `build\gfn360.xex`. During a stream Back goes to the game; Back + Start 
 XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
 builds over the network on consoles running xbdm.
 
-Optional files next to `default.xex`: `fastdecode.txt` skips H.264 deblocking (faster, a little blocky), and
+Optional files next to `default.xex`: `hd.txt` streams at 1280x720 instead of 960x544, `fastdecode.txt` skips H.264 deblocking (faster, a little blocky), and
 `decodethreads.txt` containing `1` decodes on one thread instead of two. On a stock console one thread is too slow
 for 30 fps.
 
