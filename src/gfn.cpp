@@ -7,6 +7,8 @@
 #include "ws.h"
 #include "net.h"
 #include "ui.h"
+#include "sdp.h"
+#include "webrtc.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <vector>
@@ -370,68 +372,120 @@ bool SignalingTarget(const Json* session, std::string& host, std::string& path) 
 	return !host.empty();
 }
 
-std::string WaitForOffer(const std::string& host, const std::string& path, const std::string& sessionId) {
+// The NVST signalling WebSocket, kept open for the whole session (OpenNOW-vita's signaling.rs)
+struct Signaling {
+	WebSocket* ws;
+	std::string peerName;
+	unsigned int localId, remoteId, ackCounter;
+	DWORD lastHeartbeat;
+	std::string offer;
+	std::vector<std::string> candidates;
+	bool closed;
+};
+
+bool SignalingOpen(Signaling& s, const std::string& host, const std::string& path, const std::string& sessionId) {
 	char peer[32];
 	unsigned int r1, r2;
 	RandomBytes(&r1, sizeof(r1));
 	RandomBytes(&r2, sizeof(r2));
 	_snprintf(peer, sizeof(peer), "peer-%u%05u", r1 % 100000, r2 % 100000);
 	peer[sizeof(peer) - 1] = 0;
-	std::string peerName = peer;
+	s.peerName = peer;
+	s.localId = 0;
+	s.remoteId = 1;
+	s.ackCounter = 0;
+	s.closed = false;
 	std::string base = path;
 	if (base.empty() || base[base.size() - 1] != '/')
 		base += '/';
-	std::string fullPath = base + "sign_in?peer_id=" + peerName + "&version=3.0&peer_role=1&pairing_id=" + sessionId;
+	std::string fullPath = base + "sign_in?peer_id=" + s.peerName + "&version=3.0&peer_role=1&pairing_id=" + sessionId;
 	Log("Signalling: wss://%s%ssign_in", host.c_str(), base.c_str());
 	UiSetStatus("Connecting to the cloud PC");
 
 	std::string error;
-	WebSocket* ws = WsConnect(host, 443, fullPath, "x-nv-sessionid." + sessionId, ORIGIN, SIGNALING_UA, error);
-	if (!ws) {
+	s.ws = WsConnect(host, 443, fullPath, "x-nv-sessionid." + sessionId, ORIGIN, SIGNALING_UA, error);
+	if (!s.ws) {
 		Log("Signalling failed: %s", error.c_str());
-		return "";
+		return false;
 	}
 	Log("Signalling connected, certificate verified");
-	WsSend(ws, "{\"ackid\":1,\"peer_info\":{\"browser\":\"Chrome\",\"browserVersion\":\"131\",\"connected\":true,\"id\":0,"
-		"\"name\":" + JsonQuote(peerName) + ",\"peerRole\":1,\"resolution\":\"1280x720\",\"version\":2}}");
+	char hello[256];
+	_snprintf(hello, sizeof(hello), "{\"ackid\":%u,\"peer_info\":{\"browser\":\"Chrome\",\"browserVersion\":\"131\",\"connected\":true,"
+		"\"id\":0,\"name\":\"%s\",\"peerRole\":1,\"resolution\":\"1280x720\",\"version\":2}}", ++s.ackCounter, s.peerName.c_str());
+	hello[sizeof(hello) - 1] = 0;
+	WsSend(s.ws, hello);
+	s.lastHeartbeat = Ms();
+	return true;
+}
 
-	std::string offer;
-	DWORD deadline = Ms() + 60000;
-	while ((LONG)(deadline - Ms()) > 0 && offer.empty()) {
-		std::string text;
-		int result = WsReceive(ws, text, 5000);
-		if (result < 0) {
-			Log("Signalling closed by the cloud PC");
-			break;
-		}
-		if (result == 0) {
-			WsSend(ws, "{\"hb\":1}");
-			continue;
-		}
-		Json* msg = JsonParse(text);
-		if (!msg) {
-			Log("Signalling sent something that isn't JSON");
-			continue;
-		}
-		Json* ack = JsonGet(msg, "ackid");
-		if (ack && JsonString(JsonGet(msg, "peer_info"), "name") != peerName)
-			WsSend(ws, "{\"ack\":" + JsonString(msg, "ackid") + "}");
-		if (JsonGet(msg, "hb")) {
-			WsSend(ws, "{\"hb\":1}");
-		} else if (JsonGet(msg, "error")) {
-			Log("Signalling error: %s", JsonString(msg, "error").c_str());
-			JsonFree(msg);
-			break;
-		} else if (Json* peerMsg = JsonGet(msg, "peer_msg")) {
-			Json* payload = JsonParse(JsonString(peerMsg, "msg"));
+void SignalingSendPeer(Signaling& s, const std::string& msg) {
+	char head[96];
+	_snprintf(head, sizeof(head), "{\"peer_msg\":{\"from\":%u,\"to\":%u,\"msg\":", s.localId, s.remoteId);
+	head[sizeof(head) - 1] = 0;
+	char tail[32];
+	_snprintf(tail, sizeof(tail), "},\"ackid\":%u}", ++s.ackCounter);
+	tail[sizeof(tail) - 1] = 0;
+	WsSend(s.ws, head + JsonQuote(msg) + tail);
+}
+
+// Handles at most one message, waiting up to timeoutMs for it (0 only takes one that's already there), and keeps the
+// heartbeat going
+void SignalingPump(Signaling& s, unsigned int timeoutMs) {
+	if (s.closed)
+		return;
+	if (Ms() - s.lastHeartbeat >= 5000) {
+		WsSend(s.ws, "{\"hb\":1}");
+		s.lastHeartbeat = Ms();
+	}
+	if (!timeoutMs) {
+		if (!WsReadable(s.ws))
+			return;
+		timeoutMs = 200;
+	}
+	std::string text;
+	int result = WsReceive(s.ws, text, timeoutMs);
+	if (result < 0) {
+		Log("Signalling closed by the cloud PC");
+		s.closed = true;
+		return;
+	}
+	if (result == 0)
+		return;
+	Json* msg = JsonParse(text);
+	if (!msg) {
+		Log("Signalling sent something that isn't JSON");
+		return;
+	}
+	Json* info = JsonGet(msg, "peer_info");
+	if (info && JsonString(info, "name") == s.peerName)
+		s.localId = (unsigned int)JsonNumber(info, "id");
+	if (JsonGet(msg, "ackid") && !(info && (unsigned int)JsonNumber(info, "id") == s.localId))
+		WsSend(s.ws, "{\"ack\":" + JsonString(msg, "ackid") + "}");
+	if (JsonGet(msg, "hb")) {
+		WsSend(s.ws, "{\"hb\":1}");
+	} else if (JsonGet(msg, "error")) {
+		Log("Signalling error: %s", JsonString(msg, "error").c_str());
+		if (JsonString(msg, "error") == "peerRemoved")
+			s.closed = true;
+	} else if (Json* peerMsg = JsonGet(msg, "peer_msg")) {
+		if (JsonGet(peerMsg, "from"))
+			s.remoteId = (unsigned int)JsonNumber(peerMsg, "from");
+		std::string body = JsonString(peerMsg, "msg");
+		if (body == "BYE") {
+			Log("The cloud PC said BYE");
+			s.closed = true;
+		} else {
+			Json* payload = JsonParse(body);
 			if (JsonString(payload, "type") == "offer")
-				offer = JsonString(payload, "sdp");
+				s.offer = JsonString(payload, "sdp");
+			else if (JsonGet(payload, "candidate"))
+				s.candidates.push_back(JsonString(payload, "candidate"));
+			else
+				Log("Signalling: %.90s", body.c_str());
 			JsonFree(payload);
 		}
-		JsonFree(msg);
 	}
-	WsClose(ws);
-	return offer;
+	JsonFree(msg);
 }
 
 void ReportOffer(const std::string& sdp) {
@@ -456,10 +510,147 @@ void ReportOffer(const std::string& sdp) {
 	Log("  %d candidates in the offer", candidates);
 }
 
+// A literal address, or one encoded in the first label of NVIDIA's host names (77-111-249-145.cloudmatchbeta...)
+bool AddressFromHost(const std::string& host, IN_ADDR& address) {
+	std::string label = host.substr(0, host.find('.'));
+	unsigned int a, b, c, d;
+	char rest;
+	if (sscanf(label.c_str(), "%u-%u-%u-%u%c", &a, &b, &c, &d, &rest) != 4 || a > 255 || b > 255 || c > 255 || d > 255)
+		return false;
+	address.S_un.S_un_b.s_b1 = (unsigned char)a;
+	address.S_un.S_un_b.s_b2 = (unsigned char)b;
+	address.S_un.S_un_b.s_b3 = (unsigned char)c;
+	address.S_un.S_un_b.s_b4 = (unsigned char)d;
+	return true;
+}
+
+std::string AddressText(IN_ADDR address) {
+	char text[16];
+	_snprintf(text, sizeof(text), "%u.%u.%u.%u", address.S_un.S_un_b.s_b1, address.S_un.S_un_b.s_b2,
+		address.S_un.S_un_b.s_b3, address.S_un.S_un_b.s_b4);
+	text[sizeof(text) - 1] = 0;
+	return text;
+}
+
+// "candidate:<foundation> <component> <transport> <priority> <ip> <port> typ <type>"
+bool ParseCandidate(const std::string& line, IN_ADDR& address, int& port) {
+	char transport[16], ip[64];
+	unsigned int foundation, component, priority;
+	if (sscanf(line.c_str(), "candidate:%u %u %15s %u %63s %d", &foundation, &component, transport, &priority, ip, &port) != 6)
+		return false;
+	if (_stricmp(transport, "udp") != 0)
+		return false;
+	address.s_addr = inet_addr(ip);
+	return address.s_addr != INADDR_NONE && port > 0;
+}
+
+void LogMediaStats(Media* media, DWORD since) {
+	const MediaStats& st = MediaGetStats(media);
+	DWORD seconds = (Ms() - since) / 1000;
+	Log("Media: %u packets, %u kbit/s, video %u (rtx %u), audio %u, rtcp %u, auth failures %u, SPS %u PPS %u IDR %u, frames %u",
+		st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.rtxPackets, st.audioPackets, st.rtcp,
+		st.authFailures, st.sps, st.pps, st.idr, st.frames);
+}
+
+// Milestone 2: answer the offer, connect ICE and DTLS, then receive and decrypt the stream for a while
+bool RunMedia(Signaling& sig, const std::string& host) {
+	Offer offer;
+	std::string error;
+	if (!ParseOffer(sig.offer, offer, error)) {
+		Log("Offer: %s", error.c_str());
+		return false;
+	}
+	Log("Offer: video PT %d (rtx %d), audio PT %d, media port %d, %u sections", offer.videoPt, offer.rtxPt, offer.audioPt,
+		offer.port, (unsigned)offer.kinds.size());
+	UiSetStatus("Setting up the stream");
+	Media* media = MediaCreate(error);
+	if (!media) {
+		Log("Media: %s", error.c_str());
+		return false;
+	}
+	MediaSetRemote(media, offer.ufrag, offer.pwd, offer.fingerprint, offer.videoPt, offer.rtxPt, offer.audioPt);
+
+	Answer answer;
+	answer.ufrag = MediaUfrag(media);
+	answer.pwd = MediaPwd(media);
+	answer.fingerprint = MediaFingerprint(media);
+	answer.width = 1280;
+	answer.height = 720;
+	answer.fps = 30;
+	answer.maxKbps = 8000;
+	std::string answerSdp = BuildAnswer(offer, answer);
+	WriteFileString("game:\\answer.sdp", answerSdp);
+	SignalingSendPeer(sig, "{\"type\":\"answer\",\"sdp\":" + JsonQuote(answerSdp) + ",\"nvstSdp\":" +
+		JsonQuote(BuildNvstSdp(offer, answer)) + "}");
+	char candidate[96];
+	_snprintf(candidate, sizeof(candidate), "candidate:1 1 UDP 2122260223 %s %d typ host", AddressText(NetLocalAddress()).c_str(),
+		MediaLocalPort(media));
+	candidate[sizeof(candidate) - 1] = 0;
+	SignalingSendPeer(sig, std::string("{\"candidate\":") + JsonQuote(candidate) + ",\"sdpMid\":" + JsonQuote(offer.mids[0]) +
+		",\"sdpMLineIndex\":0,\"usernameFragment\":" + JsonQuote(answer.ufrag) + "}");
+	Log("Answer sent, our candidate %s", candidate + 10);
+
+	IN_ADDR server;
+	if (!AddressFromHost(host, server) && !NetResolve(host, server, error)) {
+		Log("No address for the cloud PC: %s", error.c_str());
+		MediaDestroy(media);
+		return false;
+	}
+	Log("ICE checks to %s:%d", AddressText(server).c_str(), offer.port);
+	MediaSetTarget(media, server, offer.port);
+	UiSetStatus("Connecting the stream");
+
+	DWORD start = Ms(), connectedAt = 0, lastStats = Ms();
+	size_t candidatesSeen = 0;
+	bool ok = true;
+	while (!g_quitRequested && !sig.closed) {
+		if (!MediaPoll(media, 20)) {
+			ok = false;
+			break;
+		}
+		SignalingPump(sig, 0);
+		for (; candidatesSeen < sig.candidates.size(); candidatesSeen++) {
+			IN_ADDR address;
+			int port;
+			Log("Server candidate: %.80s", sig.candidates[candidatesSeen].c_str());
+			if (!MediaIceConnected(media) && ParseCandidate(sig.candidates[candidatesSeen], address, port)) {
+				Log("ICE checks to %s:%d instead", AddressText(address).c_str(), port);
+				MediaSetTarget(media, address, port);
+			}
+		}
+		if (MediaDtlsConnected(media) && !connectedAt) {
+			connectedAt = Ms();
+			lastStats = connectedAt;
+			UiSetStatus("Receiving the stream");
+		}
+		if (connectedAt && Ms() - lastStats >= 2000) {
+			LogMediaStats(media, connectedAt);
+			lastStats = Ms();
+		}
+		if (connectedAt && Ms() - connectedAt > 20000)
+			break;
+		if (!connectedAt && Ms() - start > 45000) {
+			Log("Media: no connection after 45 s");
+			ok = false;
+			break;
+		}
+	}
+	const MediaStats& st = MediaGetStats(media);
+	if (connectedAt)
+		LogMediaStats(media, connectedAt);
+	bool passed = ok && st.idr > 0 && st.videoPackets > 0;
+	if (passed)
+		Log("Milestone 2 passed: decrypted H.264 with a keyframe");
+	else
+		Log("Milestone 2 not reached: %s", MediaFailure(media).empty() ? "no keyframe seen" : MediaFailure(media).c_str());
+	MediaDestroy(media);
+	return passed;
+}
+
 }  // namespace
 
-void GfnMilestone1() {
-	Log("gfn360 milestone 1: sign in, session, signalling offer");
+void GfnRun() {
+	Log("gfn360 milestone 2: sign in, session, signalling, ICE, DTLS-SRTP");
 	UiSetStatus("Starting the network");
 	if (!NetInit())
 		return UiSetStatus("No network, check the cable and restart");
@@ -497,7 +688,10 @@ void GfnMilestone1() {
 	JsonFree(reply);
 	Log("Session %.8s created", sessionId.c_str());
 
-	std::string offer;
+	Signaling sig;
+	sig.ws = nullptr;
+	sig.closed = false;
+	std::string signalingHost;
 	for (int attempt = 0; attempt < 300 && !g_quitRequested; attempt++) {
 		if (!HttpRequest("GET", std::string(CLOUDMATCH) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
 			nullptr, response, error)) {
@@ -527,10 +721,14 @@ void GfnMilestone1() {
 				JsonString(seat, "seatSetupEta", "?").c_str());
 		if (status == 2 || status == 3) {
 			std::string host, path;
-			if (SignalingTarget(session, host, path))
-				offer = WaitForOffer(host, path, sessionId);
-			else
+			if (SignalingTarget(session, host, path) && SignalingOpen(sig, host, path, sessionId)) {
+				signalingHost = host;
+				DWORD deadline = Ms() + 60000;
+				while (sig.offer.empty() && !sig.closed && !g_quitRequested && (LONG)(deadline - Ms()) > 0)
+					SignalingPump(sig, 1000);
+			} else if (host.empty()) {
 				Log("The ready session has no signalling address");
+			}
 			JsonFree(reply);
 			break;
 		}
@@ -538,9 +736,17 @@ void GfnMilestone1() {
 		Sleep(2000);
 	}
 
-	if (!offer.empty())
-		ReportOffer(offer);
+	bool passed = false;
+	if (!sig.offer.empty()) {
+		ReportOffer(sig.offer);
+		passed = RunMedia(sig, signalingHost);
+	}
+	if (sig.ws)
+		WsClose(sig.ws);
 	EndSession(tokens, sessionId, clientId);
-	UiSetStatus(offer.empty() ? "No offer from the cloud PC, see the log. Press Back to quit." :
-		"Milestone 1 done: the cloud PC answered. Press Back to quit.");
+	if (passed)
+		UiSetStatus("Milestone 2 done: the stream was decrypted. Press Back to quit.");
+	else
+		UiSetStatus(sig.offer.empty() ? "No offer from the cloud PC, see the log. Press Back to quit." :
+			"The stream didn't start, see the log. Press Back to quit.");
 }

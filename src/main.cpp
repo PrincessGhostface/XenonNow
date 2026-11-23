@@ -5,7 +5,7 @@
 static volatile bool workerDone = false;
 
 static DWORD WINAPI Worker(LPVOID) {
-	GfnMilestone1();
+	GfnRun();
 	workerDone = true;
 	return 0;
 }

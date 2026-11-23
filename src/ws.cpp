@@ -157,6 +157,10 @@ int WsReceive(WebSocket* ws, std::string& text, unsigned int timeoutMs) {
 	}
 }
 
+bool WsReadable(WebSocket* ws) {
+	return !ws->pending.empty() || TlsReadable(ws->tls);
+}
+
 void WsClose(WebSocket* ws) {
 	if (!ws)
 		return;

@@ -25,13 +25,17 @@ extern "C" int mbedtls_hardware_poll(void* data, unsigned char* output, size_t l
 	return 0;
 }
 
-static std::string TlsError(int code) {
+std::string TlsError(int code) {
 	char text[128];
 	mbedtls_strerror(code, text, sizeof(text));
 	char line[160];
 	_snprintf(line, sizeof(line), "-0x%04X %s", -code, text);
 	line[sizeof(line) - 1] = 0;
 	return line;
+}
+
+void* TlsRandomContext() {
+	return &drbg;
 }
 
 bool TlsInit() {
@@ -77,7 +81,7 @@ static int ReceiveCallback(void* context, unsigned char* buffer, size_t length) 
 	return received;
 }
 
-static bool Resolve(const std::string& host, IN_ADDR& address, std::string& error) {
+bool NetResolve(const std::string& host, IN_ADDR& address, std::string& error) {
 	address.s_addr = inet_addr(host.c_str());
 	if (address.s_addr != INADDR_NONE)
 		return true;
@@ -111,7 +115,7 @@ static const char* AddressText(IN_ADDR address) {
 
 TlsConnection* TlsConnect(const std::string& host, int port, std::string& error) {
 	IN_ADDR address;
-	if (!Resolve(host, address, error))
+	if (!NetResolve(host, address, error))
 		return nullptr;
 
 	TlsConnection* connection = new TlsConnection;
@@ -196,6 +200,16 @@ void TlsSetTimeout(TlsConnection* connection, unsigned int ms) {
 	DWORD value = ms;
 	setsockopt(connection->socket, SOL_SOCKET, SO_RCVTIMEO, (const char*)&value, sizeof(value));
 	setsockopt(connection->socket, SOL_SOCKET, SO_SNDTIMEO, (const char*)&value, sizeof(value));
+}
+
+bool TlsReadable(TlsConnection* connection) {
+	if (mbedtls_ssl_get_bytes_avail(&connection->ssl) > 0)
+		return true;
+	fd_set readable;
+	FD_ZERO(&readable);
+	FD_SET(connection->socket, &readable);
+	timeval now = { 0, 0 };
+	return select(0, &readable, NULL, NULL, &now) > 0;
 }
 
 void TlsClose(TlsConnection* connection) {

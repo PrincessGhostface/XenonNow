@@ -1,0 +1,36 @@
+#pragma once
+#include "platform.h"
+#include <string>
+
+// The media side of a GeForce NOW session on one UDP socket: ICE towards the ICE-lite server, a DTLS client
+// handshake with use_srtp, then SRTP decryption of the incoming RTP. Single threaded, driven by MediaPoll.
+struct Media;
+
+struct MediaStats {
+	unsigned int packets, bytes, rtcp, authFailures, unknownSsrc;
+	unsigned int videoPackets, rtxPackets, audioPackets, otherPackets;
+	unsigned int sps, pps, idr, frames;   // H.264 NAL units seen at the start of an access unit
+};
+
+// Generates the DTLS certificate and ICE credentials and binds the socket, before the answer is written
+Media* MediaCreate(std::string& error);
+const std::string& MediaUfrag(Media* media);
+const std::string& MediaPwd(Media* media);
+const std::string& MediaFingerprint(Media* media);
+int MediaLocalPort(Media* media);
+
+// The server's ICE credentials, certificate fingerprint and the payload types the answer accepted
+void MediaSetRemote(Media* media, const std::string& ufrag, const std::string& pwd, const std::string& fingerprint,
+	int videoPt, int rtxPt, int audioPt);
+// Where the ICE checks go, can change while ICE hasn't succeeded yet (a trickled candidate)
+void MediaSetTarget(Media* media, IN_ADDR address, int port);
+
+// Runs for up to timeoutMs: reads packets, retransmits ICE checks and DTLS flights, decrypts media.
+// Returns false once the connection has failed.
+bool MediaPoll(Media* media, unsigned int timeoutMs);
+bool MediaIceConnected(Media* media);
+bool MediaDtlsConnected(Media* media);
+const MediaStats& MediaGetStats(Media* media);
+const std::string& MediaFailure(Media* media);
+
+void MediaDestroy(Media* media);

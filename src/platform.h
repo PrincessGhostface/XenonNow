@@ -17,6 +17,8 @@ int LogCopyLines(char lines[][LOG_LINE_LENGTH], int max);
 bool NetInit();
 // A socket marked insecure, retail kernels drop plain TCP/UDP from any other
 SOCKET OpenSocket(int type, int protocol);
+// The console's address on the local network, valid after NetInit
+IN_ADDR NetLocalAddress();
 
 void RandomBytes(void* buffer, size_t length);
 DWORD Ms();

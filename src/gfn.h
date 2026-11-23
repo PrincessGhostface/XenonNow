@@ -1,5 +1,6 @@
 #pragma once
 
-// Milestone 1: sign in (or renew the saved login), create a session, wait through the queue, connect the NVST
-// signalling WebSocket, report the SDP offer and end the session again. Runs on the worker thread.
-void GfnMilestone1();
+// Signs in (or renews the saved login), creates a session, waits through the queue, connects the NVST signalling
+// WebSocket, answers the offer and receives the stream over ICE and DTLS-SRTP for a while, then ends the session.
+// Runs on the worker thread.
+void GfnRun();

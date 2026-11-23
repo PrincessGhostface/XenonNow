@@ -9,6 +9,7 @@ static char logLines[LOG_LINES][LOG_LINE_LENGTH];
 static int logCount;
 static HANDLE logFile = INVALID_HANDLE_VALUE;
 static SOCKET logSocket = INVALID_SOCKET;
+static IN_ADDR localAddress;
 
 void LogInit() {
 	InitializeCriticalSection(&logLock);
@@ -73,6 +74,8 @@ bool NetInit() {
 	memset(&params, 0, sizeof(params));
 	params.cfgSizeOfStruct = sizeof(params);
 	params.cfgFlags = XNET_STARTUP_BYPASS_SECURITY;
+	// Video arrives in bursts of a whole frame
+	params.cfgSockDefaultRecvBufsizeInK = 255;
 	if (XNetStartup(&params) != 0) {
 		Log("XNetStartup failed");
 		return false;
@@ -96,6 +99,7 @@ bool NetInit() {
 		return false;
 	}
 
+	localAddress = address.ina;
 	logSocket = OpenSocket(SOCK_DGRAM, IPPROTO_UDP);
 	if (logSocket != INVALID_SOCKET) {
 		BOOL on = TRUE;
@@ -117,6 +121,10 @@ SOCKET OpenSocket(int type, int protocol) {
 		setsockopt(s, SOL_SOCKET, SO_MARKINSECURE, (const char*)&on, sizeof(on));
 	}
 	return s;
+}
+
+IN_ADDR NetLocalAddress() {
+	return localAddress;
 }
 
 void RandomBytes(void* buffer, size_t length) {
