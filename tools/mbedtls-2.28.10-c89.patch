@@ -1,0 +1,459 @@
+diff -ru mbedtls-2.28.10.orig/library/asn1write.c mbedtls-2.28.10/library/asn1write.c
+--- mbedtls-2.28.10.orig/library/asn1write.c	2026-11-23 07:11:18.853732900 +0100
++++ mbedtls-2.28.10/library/asn1write.c	2026-11-23 07:12:43.450768200 +0100
+@@ -18,6 +18,7 @@
+ 
+ int mbedtls_asn1_write_len(unsigned char **p, unsigned char *start, size_t len)
+ {
++    int len_is_valid;
+     if (len < 0x80) {
+         if (*p - start < 1) {
+             return MBEDTLS_ERR_ASN1_BUF_TOO_SMALL;
+@@ -60,7 +61,7 @@
+         return 4;
+     }
+ 
+-    int len_is_valid = 1;
++    len_is_valid = 1;
+ #if SIZE_MAX > 0xFFFFFFFF
+     len_is_valid = (len <= 0xFFFFFFFF);
+ #endif
+diff -ru mbedtls-2.28.10.orig/library/bignum.c mbedtls-2.28.10/library/bignum.c
+--- mbedtls-2.28.10.orig/library/bignum.c	2026-11-23 07:11:18.871071800 +0100
++++ mbedtls-2.28.10/library/bignum.c	2026-11-23 07:12:56.505705100 +0100
+@@ -1536,11 +1536,13 @@
+  */
+ int mbedtls_mpi_mul_int(mbedtls_mpi *X, const mbedtls_mpi *A, mbedtls_mpi_uint b)
+ {
++    int ret;
++    size_t n;
+     MPI_VALIDATE_RET(X != NULL);
+     MPI_VALIDATE_RET(A != NULL);
+ 
+     /* mpi_mul_hlp can't deal with a leading 0. */
+-    size_t n = A->n;
++    n = A->n;
+     while (n > 0 && A->p[n - 1] == 0) {
+         --n;
+     }
+@@ -1552,7 +1554,7 @@
+     }
+ 
+     /* Calculate A*b as A + A*(b-1) to take advantage of mpi_mul_hlp */
+-    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
++    ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     /* In general, A * b requires 1 limb more than b. If
+      * A->p[n - 1] * b / b == A->p[n - 1], then A * b fits in the same
+      * number of limbs as A and the call to grow() is not required since
+@@ -1910,11 +1912,12 @@
+  */
+ mbedtls_mpi_uint mbedtls_mpi_montmul_init(const mbedtls_mpi_uint *N)
+ {
++    unsigned int i;
+     mbedtls_mpi_uint x = N[0];
+ 
+     x += ((N[0] + 2) & 4) << 1;
+ 
+-    for (unsigned int i = biL; i >= 8; i /= 2) {
++    for (i = biL; i >= 8; i /= 2) {
+         x *= (2 - (N[0] * x));
+     }
+ 
+@@ -2005,9 +2008,10 @@
+  */
+ static int mpi_select(mbedtls_mpi *R, const mbedtls_mpi *T, size_t T_size, size_t idx)
+ {
++    size_t i;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+ 
+-    for (size_t i = 0; i < T_size; i++) {
++    for (i = 0; i < T_size; i++) {
+         MBEDTLS_MPI_CHK(mbedtls_mpi_safe_cond_assign(R, &T[i],
+                                                      (unsigned char) mbedtls_ct_size_bool_eq(i,
+                                                                                              idx)));
+@@ -2038,6 +2042,8 @@
+                         const mbedtls_mpi *E, const mbedtls_mpi *N,
+                         mbedtls_mpi *prec_RR)
+ {
++    size_t x_index;
++    size_t w_table_used_size;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     size_t window_bitsize;
+     size_t i, j, nblimbs;
+@@ -2085,7 +2091,7 @@
+     }
+ #endif
+ 
+-    const size_t w_table_used_size = (size_t) 1 << window_bitsize;
++    w_table_used_size = (size_t) 1 << window_bitsize;
+ 
+     /*
+      * This function is not constant-trace: its memory accesses depend on the
+@@ -2117,7 +2123,7 @@
+      * exploitation typically requires many traces of execution over the same
+      * data, which is defeated by randomized blinding.
+      */
+-    const size_t x_index = 0;
++    x_index = 0;
+     mbedtls_mpi_init(&W[x_index]);
+ 
+     j = N->n + 1;
+diff -ru mbedtls-2.28.10.orig/library/cipher.c mbedtls-2.28.10/library/cipher.c
+--- mbedtls-2.28.10.orig/library/cipher.c	2026-11-23 07:11:18.950187500 +0100
++++ mbedtls-2.28.10/library/cipher.c	2026-11-23 07:13:12.504195900 +0100
+@@ -770,6 +770,8 @@
+ static int get_one_and_zeros_padding(unsigned char *input, size_t input_len,
+                                      size_t *data_len)
+ {
++    size_t in_padding;
++    ptrdiff_t i;
+     unsigned int bad = 1;
+ 
+     if (NULL == input || NULL == data_len) {
+@@ -777,9 +779,9 @@
+     }
+ 
+     *data_len = 0;
+-    size_t in_padding = ~0;
++    in_padding = ~0;
+ 
+-    for (ptrdiff_t i = (ptrdiff_t) (input_len) - 1; i >= 0; i--) {
++    for (i = (ptrdiff_t) (input_len) - 1; i >= 0; i--) {
+         size_t is_nonzero = mbedtls_ct_uint_mask(input[i]);
+ 
+         size_t hit_first_nonzero = is_nonzero & in_padding;
+@@ -857,6 +859,7 @@
+ static int get_zeros_padding(unsigned char *input, size_t input_len,
+                              size_t *data_len)
+ {
++    size_t mask;
+     size_t i;
+     unsigned char done = 0, prev_done;
+ 
+@@ -868,7 +871,7 @@
+     for (i = input_len; i > 0; i--) {
+         prev_done = done;
+         done |= !mbedtls_ct_size_bool_eq(input[i-1], 0);
+-        size_t mask = mbedtls_ct_size_mask(done ^ prev_done);
++        mask = mbedtls_ct_size_mask(done ^ prev_done);
+         *data_len |= i & mask;
+     }
+ 
+@@ -1516,6 +1519,7 @@
+                                     unsigned char *output, size_t output_len,
+                                     size_t *olen, size_t tag_len)
+ {
++    int ret;
+     CIPHER_VALIDATE_RET(ctx != NULL);
+     CIPHER_VALIDATE_RET(iv_len == 0 || iv != NULL);
+     CIPHER_VALIDATE_RET(ad_len == 0 || ad != NULL);
+@@ -1553,7 +1557,7 @@
+         return MBEDTLS_ERR_CIPHER_BAD_INPUT_DATA;
+     }
+ 
+-    int ret = mbedtls_cipher_aead_encrypt(ctx, iv, iv_len, ad, ad_len,
++    ret = mbedtls_cipher_aead_encrypt(ctx, iv, iv_len, ad, ad_len,
+                                           input, ilen, output, olen,
+                                           output + ilen, tag_len);
+     *olen += tag_len;
+diff -ru mbedtls-2.28.10.orig/library/constant_time.c mbedtls-2.28.10/library/constant_time.c
+--- mbedtls-2.28.10.orig/library/constant_time.c	2026-11-23 07:11:18.967246400 +0100
++++ mbedtls-2.28.10/library/constant_time.c	2026-11-23 07:12:43.459622900 +0100
+@@ -368,12 +368,13 @@
+                              size_t c1,
+                              size_t c2)
+ {
++    size_t i;
+     /* mask = c1 == c2 ? 0xff : 0x00 */
+     const size_t equal = mbedtls_ct_size_bool_eq(c1, c2);
+     const unsigned char mask = (unsigned char) mbedtls_ct_size_mask(equal);
+ 
+     /* dest[i] = c1 == c2 ? src[i] : dest[i] */
+-    for (size_t i = 0; i < len; i++) {
++    for (i = 0; i < len; i++) {
+         dest[i] = (src[i] & mask) | (dest[i] & ~mask);
+     }
+ }
+diff -ru mbedtls-2.28.10.orig/library/ecp.c mbedtls-2.28.10/library/ecp.c
+--- mbedtls-2.28.10.orig/library/ecp.c	2026-11-23 07:11:19.036662600 +0100
++++ mbedtls-2.28.10/library/ecp.c	2026-11-23 07:13:15.867363200 +0100
+@@ -1311,6 +1311,8 @@
+  */
+ static int ecp_normalize_jac(const mbedtls_ecp_group *grp, mbedtls_ecp_point *pt)
+ {
++    mbedtls_mpi Zi, ZZi;
++    int ret;
+     if (mbedtls_mpi_cmp_int(&pt->Z, 0) == 0) {
+         return 0;
+     }
+@@ -1324,8 +1326,7 @@
+ #if defined(MBEDTLS_ECP_NO_FALLBACK) && defined(MBEDTLS_ECP_NORMALIZE_JAC_ALT)
+     return MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE;
+ #else
+-    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+-    mbedtls_mpi Zi, ZZi;
++    ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     mbedtls_mpi_init(&Zi); mbedtls_mpi_init(&ZZi);
+ 
+     /*
+@@ -1368,6 +1369,9 @@
+ static int ecp_normalize_jac_many(const mbedtls_ecp_group *grp,
+                                   mbedtls_ecp_point *T[], size_t T_size)
+ {
++    mbedtls_mpi *c, u, Zi, ZZi;
++    size_t i;
++    int ret;
+     if (T_size < 2) {
+         return ecp_normalize_jac(grp, *T);
+     }
+@@ -1381,9 +1385,7 @@
+ #if defined(MBEDTLS_ECP_NO_FALLBACK) && defined(MBEDTLS_ECP_NORMALIZE_JAC_MANY_ALT)
+     return MBEDTLS_ERR_ECP_FEATURE_UNAVAILABLE;
+ #else
+-    int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+-    size_t i;
+-    mbedtls_mpi *c, u, Zi, ZZi;
++    ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+ 
+     if ((c = mbedtls_calloc(T_size, sizeof(mbedtls_mpi))) == NULL) {
+         return MBEDTLS_ERR_ECP_ALLOC_FAILED;
+@@ -2281,6 +2283,7 @@
+                         void *p_rng,
+                         mbedtls_ecp_restart_ctx *rs_ctx)
+ {
++    int should_free_R;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     unsigned char w, p_eq_g, i;
+     size_t d;
+@@ -2415,7 +2418,7 @@
+     }
+ 
+     /* prevent caller from using invalid value */
+-    int should_free_R = (ret != 0);
++    should_free_R = (ret != 0);
+ #if defined(MBEDTLS_ECP_RESTARTABLE)
+     /* don't free R while in progress in case R == P */
+     if (ret == MBEDTLS_ERR_ECP_IN_PROGRESS) {
+@@ -2685,6 +2688,7 @@
+                                 int (*f_rng)(void *, unsigned char *, size_t), void *p_rng,
+                                 mbedtls_ecp_restart_ctx *rs_ctx)
+ {
++    int restarting;
+     int ret = MBEDTLS_ERR_ECP_BAD_INPUT_DATA;
+ #if defined(MBEDTLS_ECP_INTERNAL_ALT)
+     char is_grp_capable = 0;
+@@ -2709,7 +2713,7 @@
+     }
+ #endif /* MBEDTLS_ECP_INTERNAL_ALT */
+ 
+-    int restarting = 0;
++    restarting = 0;
+ #if defined(MBEDTLS_ECP_RESTARTABLE)
+     restarting = (rs_ctx != NULL && rs_ctx->rsm != NULL);
+ #endif
+diff -ru mbedtls-2.28.10.orig/library/ecp_curves.c mbedtls-2.28.10/library/ecp_curves.c
+--- mbedtls-2.28.10.orig/library/ecp_curves.c	2026-11-23 07:11:19.045729800 +0100
++++ mbedtls-2.28.10/library/ecp_curves.c	2026-11-23 07:14:29.784487800 +0100
+@@ -1007,6 +1007,7 @@
+ MBEDTLS_STATIC_TESTABLE
+ void mbedtls_ecp_fix_negative(mbedtls_mpi *N, signed char c, size_t bits)
+ {
++    mbedtls_mpi_uint msw;
+     size_t i;
+ 
+     /* Set N := 2^bits - 1 - N. We know that 0 <= N < 2^bits, so
+@@ -1026,7 +1027,7 @@
+ 
+     /* Add |c| * 2^bits to the absolute value. Since c and N are
+      * negative, this adds c * 2^bits. */
+-    mbedtls_mpi_uint msw = (mbedtls_mpi_uint) -c;
++    msw = (mbedtls_mpi_uint) -c;
+ #if defined(MBEDTLS_HAVE_INT64)
+     if (bits == 224) {
+         msw <<= 32;
+diff -ru mbedtls-2.28.10.orig/library/oid.c mbedtls-2.28.10/library/oid.c
+--- mbedtls-2.28.10.orig/library/oid.c	2026-11-23 07:11:19.228448800 +0100
++++ mbedtls-2.28.10/library/oid.c	2026-11-23 07:12:43.467373400 +0100
+@@ -768,6 +768,7 @@
+ int mbedtls_oid_get_numeric_string(char *buf, size_t size,
+                                    const mbedtls_asn1_buf *oid)
+ {
++    size_t i;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     char *p = buf;
+     size_t n = size;
+@@ -783,7 +784,7 @@
+         return MBEDTLS_ERR_ASN1_OUT_OF_DATA;
+     }
+ 
+-    for (size_t i = 0; i < oid->len; i++) {
++    for (i = 0; i < oid->len; i++) {
+         /* Prevent overflow in value. */
+         if (value > (UINT_MAX >> 7)) {
+             return MBEDTLS_ERR_ASN1_INVALID_DATA;
+diff -ru mbedtls-2.28.10.orig/library/pk_wrap.c mbedtls-2.28.10/library/pk_wrap.c
+--- mbedtls-2.28.10.orig/library/pk_wrap.c	2026-11-23 07:11:19.260284200 +0100
++++ mbedtls-2.28.10/library/pk_wrap.c	2026-11-23 07:13:09.482854700 +0100
+@@ -52,6 +52,8 @@
+ 
+ static size_t rsa_get_bitlen(const void *ctx)
+ {
++    size_t bitlen;
++    int ret;
+     const mbedtls_rsa_context *rsa = (const mbedtls_rsa_context *) ctx;
+     /* Unfortunately, the rsa.h interface does not have a direct way
+      * to access the bit-length that works with MBEDTLS_RSA_ALT.
+@@ -59,14 +61,14 @@
+      */
+     mbedtls_mpi N;
+     mbedtls_mpi_init(&N);
+-    int ret = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, NULL);
++    ret = mbedtls_rsa_export(rsa, &N, NULL, NULL, NULL, NULL);
+     /* If the export fails for some reason (e.g. the RSA_ALT implementation
+      * does not support export, or there is not enough memory),
+      * we have no way of returning an error from this function.
+      * As a fallback, return the byte-length converted in bits, which is
+      * the correct  value if the modulus size is a multiple of 8 bits, which
+      * is very often the case in practice. */
+-    size_t bitlen = (ret == 0 ? mbedtls_mpi_bitlen(&N) :
++    bitlen = (ret == 0 ? mbedtls_mpi_bitlen(&N) :
+                      8 * mbedtls_rsa_get_len(rsa));
+     mbedtls_mpi_free(&N);
+     return bitlen;
+diff -ru mbedtls-2.28.10.orig/library/pkwrite.c mbedtls-2.28.10/library/pkwrite.c
+--- mbedtls-2.28.10.orig/library/pkwrite.c	2026-11-23 07:11:19.301779700 +0100
++++ mbedtls-2.28.10/library/pkwrite.c	2026-11-23 07:13:12.509889700 +0100
+@@ -558,13 +558,14 @@
+ 
+ int mbedtls_pk_write_pubkey_pem(mbedtls_pk_context *key, unsigned char *buf, size_t size)
+ {
++    size_t olen;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     unsigned char *output_buf = NULL;
+     output_buf = mbedtls_calloc(1, PUB_DER_MAX_BYTES);
+     if (output_buf == NULL) {
+         return MBEDTLS_ERR_PK_ALLOC_FAILED;
+     }
+-    size_t olen = 0;
++    olen = 0;
+ 
+     PK_VALIDATE_RET(key != NULL);
+     PK_VALIDATE_RET(buf != NULL || size == 0);
+@@ -588,14 +589,15 @@
+ 
+ int mbedtls_pk_write_key_pem(mbedtls_pk_context *key, unsigned char *buf, size_t size)
+ {
++    size_t olen;
++    const char *begin, *end;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     unsigned char *output_buf = NULL;
+     output_buf = mbedtls_calloc(1, PRV_DER_MAX_BYTES);
+     if (output_buf == NULL) {
+         return MBEDTLS_ERR_PK_ALLOC_FAILED;
+     }
+-    const char *begin, *end;
+-    size_t olen = 0;
++    olen = 0;
+ 
+     PK_VALIDATE_RET(key != NULL);
+     PK_VALIDATE_RET(buf != NULL || size == 0);
+diff -ru mbedtls-2.28.10.orig/library/sha512.c mbedtls-2.28.10/library/sha512.c
+--- mbedtls-2.28.10.orig/library/sha512.c	2026-11-23 07:11:19.692748000 +0100
++++ mbedtls-2.28.10/library/sha512.c	2026-11-23 07:12:43.476689600 +0100
+@@ -347,6 +347,7 @@
+ int mbedtls_sha512_finish_ret(mbedtls_sha512_context *ctx,
+                               unsigned char output[64])
+ {
++    int truncated;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     unsigned used;
+     uint64_t high, low;
+@@ -399,7 +400,7 @@
+     sha512_put_uint64_be(ctx->state[4], output, 32);
+     sha512_put_uint64_be(ctx->state[5], output, 40);
+ 
+-    int truncated = 0;
++    truncated = 0;
+ #if !defined(MBEDTLS_SHA512_NO_SHA384)
+     truncated = ctx->is384;
+ #endif
+diff -ru mbedtls-2.28.10.orig/library/ssl_cli.c mbedtls-2.28.10/library/ssl_cli.c
+--- mbedtls-2.28.10.orig/library/ssl_cli.c	2026-11-23 07:11:19.723863200 +0100
++++ mbedtls-2.28.10/library/ssl_cli.c	2026-11-23 07:14:29.786212000 +0100
+@@ -965,6 +965,7 @@
+ MBEDTLS_CHECK_RETURN_CRITICAL
+ static int ssl_write_client_hello(mbedtls_ssl_context *ssl)
+ {
++    int renegotiating;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     size_t i, n, olen, ext_len = 0;
+ 
+@@ -987,7 +988,7 @@
+         return MBEDTLS_ERR_SSL_NO_RNG;
+     }
+ 
+-    int renegotiating = 0;
++    renegotiating = 0;
+ #if defined(MBEDTLS_SSL_RENEGOTIATION)
+     if (ssl->renego_status != MBEDTLS_SSL_INITIAL_HANDSHAKE) {
+         renegotiating = 1;
+diff -ru mbedtls-2.28.10.orig/library/ssl_tls.c mbedtls-2.28.10/library/ssl_tls.c
+--- mbedtls-2.28.10.orig/library/ssl_tls.c	2026-11-23 07:11:19.765216600 +0100
++++ mbedtls-2.28.10/library/ssl_tls.c	2026-11-23 07:15:39.059790700 +0100
+@@ -2651,6 +2651,8 @@
+                                         mbedtls_x509_crt *chain,
+                                         void *rs_ctx)
+ {
++    int ret;
++    const char *hostname;
+     const mbedtls_ssl_ciphersuite_t *ciphersuite_info =
+         ssl->handshake->ciphersuite_info;
+     int have_ca_chain = 0;
+@@ -2672,8 +2674,8 @@
+         p_vrfy = ssl->conf->p_vrfy;
+     }
+ 
+-    const char *hostname = "";
+-    int ret = get_hostname_for_verification(ssl, &hostname);
++    hostname = "";
++    ret = get_hostname_for_verification(ssl, &hostname);
+     if (ret != 0) {
+         MBEDTLS_SSL_DEBUG_RET(1, "get_hostname_for_verification", ret);
+         return ret;
+@@ -4052,6 +4054,7 @@
+  */
+ int mbedtls_ssl_session_reset_int(mbedtls_ssl_context *ssl, int partial)
+ {
++    int clear_in_buf;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+ #if defined(MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH)
+     size_t in_buf_len = ssl->in_buf_len;
+@@ -4118,7 +4121,7 @@
+ 
+     memset(ssl->out_buf, 0, out_buf_len);
+ 
+-    int clear_in_buf = 1;
++    clear_in_buf = 1;
+ #if defined(MBEDTLS_SSL_DTLS_CLIENT_PORT_REUSE) && defined(MBEDTLS_SSL_SRV_C)
+     if (partial != 0) {
+         clear_in_buf = 0;
+diff -ru mbedtls-2.28.10.orig/library/x509_crt.c mbedtls-2.28.10/library/x509_crt.c
+--- mbedtls-2.28.10.orig/library/x509_crt.c	2026-11-23 07:11:19.844135700 +0100
++++ mbedtls-2.28.10/library/x509_crt.c	2026-11-23 07:12:43.482806100 +0100
+@@ -1094,6 +1094,7 @@
+                                    mbedtls_x509_crt_ext_cb_t cb,
+                                    void *p_ctx)
+ {
++    int extensions_allowed;
+     int ret = MBEDTLS_ERR_ERROR_CORRUPTION_DETECTED;
+     size_t len;
+     unsigned char *p, *end, *crt_end;
+@@ -1271,7 +1272,7 @@
+         }
+     }
+ 
+-    int extensions_allowed = 1;
++    extensions_allowed = 1;
+ #if !defined(MBEDTLS_X509_ALLOW_EXTENSIONS_NON_V3)
+     if (crt->version != 3) {
+         extensions_allowed = 0;
