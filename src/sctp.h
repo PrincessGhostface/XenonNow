@@ -22,6 +22,12 @@ void SctpReceive(Sctp* sctp, const unsigned char* data, size_t length);
 void SctpPoll(Sctp* sctp);
 bool SctpEstablished(Sctp* sctp);
 
+struct SctpStats {
+	unsigned int retransmits, fastRetransmits;  // messages resent after the timer, or after SACKs reported them missing
+	unsigned int slowestAckMs;                  // longest from sending to acknowledgement since the last call
+};
+SctpStats SctpTakeStats(Sctp* sctp);
+
 // Opens a channel once the association is up. lifetimeMs > 0 makes it unordered and partially reliable.
 // Returns the stream id (even, we're the DTLS client), or -1.
 int SctpOpenChannel(Sctp* sctp, const char* label, int lifetimeMs);

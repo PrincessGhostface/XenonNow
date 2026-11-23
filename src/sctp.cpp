@@ -26,9 +26,16 @@ struct Channel {
 struct Outgoing {
 	uint32_t tsn;
 	std::string chunk;
+	DWORD queued;    // first sent
 	DWORD sent;
 	DWORD timeout;
+	int missingReports;    // SACKs that acknowledged later TSNs but not this one
 };
+
+// Input waits behind a lost message on the ordered channel, so a loss is resent quickly: after this long without an
+// acknowledgement (the cloud PC is tens of milliseconds away), or as soon as SACKs report it missing (RFC 4960 7.2.4)
+const DWORD FIRST_TIMEOUT_MS = 150;
+const int FAST_RETRANSMIT_REPORTS = 2;
 
 struct Partial {
 	int stream;
@@ -119,6 +126,7 @@ struct Sctp {
 	std::vector<Channel> channels;
 	std::deque<Outgoing> unacked;
 	std::vector<Partial> partials;
+	SctpStats stats;
 };
 
 namespace {
@@ -189,8 +197,9 @@ bool SendData(Sctp* s, int stream, uint32_t ppid, const std::string& payload, bo
 	Outgoing out;
 	out.tsn = tsn;
 	out.chunk = Chunk(0, (unsigned char)(0x03 | (unordered ? 0x04 : 0)), value);    // B and E: one whole message
-	out.sent = Ms();
-	out.timeout = 500;
+	out.queued = out.sent = Ms();
+	out.timeout = FIRST_TIMEOUT_MS;
+	out.missingReports = 0;
 	s->unacked.push_back(out);
 	SendPacket(s, s->peerTag, out.chunk);
 	return true;
@@ -303,16 +312,35 @@ void HandleSack(Sctp* s, const unsigned char* value, size_t length) {
 		return;
 	uint32_t cumulative = Get32(value);
 	unsigned int gaps = Get16(value + 8);
-	while (!s->unacked.empty() && !After(s->unacked.front().tsn, cumulative))
+	DWORD now = Ms();
+	while (!s->unacked.empty() && !After(s->unacked.front().tsn, cumulative)) {
+		DWORD waited = now - s->unacked.front().queued;
+		if (waited > s->stats.slowestAckMs)
+			s->stats.slowestAckMs = waited;
 		s->unacked.pop_front();
+	}
+	uint32_t highestAcked = cumulative;
 	// Gap blocks acknowledge TSNs beyond the cumulative one
 	for (unsigned int g = 0; g < gaps && 12 + 4 * (g + 1) <= length; g++) {
 		uint32_t start = cumulative + Get16(value + 12 + 4 * g), stop = cumulative + Get16(value + 14 + 4 * g);
+		if (After(stop, highestAcked))
+			highestAcked = stop;
 		for (size_t i = 0; i < s->unacked.size(); )
 			if (!After(start, s->unacked[i].tsn) && !After(s->unacked[i].tsn, stop))
 				s->unacked.erase(s->unacked.begin() + i);
 			else
 				i++;
+	}
+	// What's still unacknowledged below a TSN that was acknowledged got lost on the way
+	for (size_t i = 0; i < s->unacked.size(); i++) {
+		Outgoing& out = s->unacked[i];
+		if (!After(highestAcked, out.tsn))
+			break;
+		if (++out.missingReports == FAST_RETRANSMIT_REPORTS) {
+			SendPacket(s, s->peerTag, out.chunk);
+			out.sent = now;
+			s->stats.fastRetransmits++;
+		}
 	}
 }
 
@@ -342,6 +370,7 @@ Sctp* SctpCreate(SctpOutput output, SctpMessage message, void* context) {
 	s->peerTsnKnown = false;
 	s->setupSent = 0;
 	s->setupTries = 0;
+	memset(&s->stats, 0, sizeof(s->stats));
 	return s;
 }
 
@@ -476,10 +505,17 @@ void SctpPoll(Sctp* s) {
 		if (now - out.sent >= out.timeout) {
 			SendPacket(s, s->peerTag, out.chunk);
 			out.sent = now;
+			s->stats.retransmits++;
 			if (out.timeout < 4000)
 				out.timeout *= 2;
 		}
 	}
+}
+
+SctpStats SctpTakeStats(Sctp* s) {
+	SctpStats copy = s->stats;
+	s->stats.slowestAckMs = 0;    // a peak per call
+	return copy;
 }
 
 bool SctpEstablished(Sctp* s) {

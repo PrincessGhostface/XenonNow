@@ -35,3 +35,17 @@ git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-pthreads-affinity.patch"
 if errorlevel 1 (echo Applying the pthreads patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg
+
+rem libopus 1.5.2 from Xiph.org (BSD-3), checksum from downloads.xiph.org/releases/opus/SHA256SUMS.txt. Decodes the
+rem stream's sound. tools\opus-1.5.2-c89.patch moves two C99 declarations; tools\build_opus.py builds it.
+set "OPUS_ARCHIVE=%DEPS%\opus-1.5.2.tar.gz"
+if exist "%DEPS%\opus-1.5.2\src\opus_decoder.c" goto :opus_done
+if not exist "%OPUS_ARCHIVE%" curl -sSL -o "%OPUS_ARCHIVE%" https://downloads.xiph.org/releases/opus/opus-1.5.2.tar.gz
+powershell -NoProfile -Command "if ((Get-FileHash '%OPUS_ARCHIVE%').Hash -ne '65C1D2F78B9F2FB20082C38CBE47C951AD5839345876E46941612EE87F9A7CE1') { Write-Error 'Opus checksum mismatch'; exit 1 }"
+if errorlevel 1 exit /b 1
+"%SystemRoot%\System32\tar.exe" xzf "%OPUS_ARCHIVE%" -C "%DEPS%"
+if errorlevel 1 exit /b 1
+git -C "%ROOT%" apply -p1 --directory=deps/opus-1.5.2 tools/opus-1.5.2-c89.patch
+if errorlevel 1 (echo Applying the Opus C89 patch failed & exit /b 1)
+:opus_done
+echo libopus 1.5.2 in %DEPS%\opus-1.5.2

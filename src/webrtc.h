@@ -52,10 +52,16 @@ const std::string& MediaFailure(Media* media);
 typedef void (*VideoSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp,
 	bool marker);
 void MediaSetVideoSink(Media* media, VideoSink sink, void* context);
+// Called on the polling thread with each decrypted audio RTP payload as it arrives (no reordering or NACKs)
+typedef void (*AudioSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq);
+void MediaSetAudioSink(Media* media, AudioSink sink, void* context);
 // Input over the "input_channel_v1" data channel. The encoder learns the server's protocol version from its handshake.
 struct InputEncoder;
 void MediaSetInput(Media* media, InputEncoder* encoder);
 bool MediaInputReady(Media* media);
+// Resends and the slowest acknowledgement of data channel messages since the last call
+struct SctpStats;
+bool MediaTakeSctpStats(Media* media, SctpStats& stats);
 bool MediaSendInput(Media* media, const std::string& packet);
 // Turns on transport-wide congestion control feedback for this RTP header extension id
 void MediaSetTransportCc(Media* media, int extensionId);

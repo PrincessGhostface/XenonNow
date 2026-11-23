@@ -115,6 +115,8 @@ struct Media {
 
 	VideoSink videoSink;
 	void* videoContext;
+	AudioSink audioSink;
+	void* audioContext;
 
 	// Video receive side: packets are delivered in sequence order, gaps are NACKed and wait for RTX
 	Slot* slots;
@@ -1019,6 +1021,8 @@ void HandleRtp(Media* m, unsigned char* p, size_t length) {
 				true);
 	} else if ((int)pt == m->audioPt) {
 		m->stats.audioPackets++;
+		if (m->audioSink)
+			m->audioSink(m->audioContext, p + header, end - header, seq);
 	} else {
 		m->stats.otherPackets++;
 	}
@@ -1097,6 +1101,8 @@ Media* MediaCreate(std::string& error) {
 	m->videoPt = m->rtxPt = m->audioPt = -1;
 	m->videoSink = nullptr;
 	m->videoContext = nullptr;
+	m->audioSink = nullptr;
+	m->audioContext = nullptr;
 	m->slots = new Slot[REORDER_SLOTS];
 	for (int i = 0; i < REORDER_SLOTS; i++)
 		m->slots[i].used = false;
@@ -1331,6 +1337,13 @@ bool MediaInputReady(Media* m) {
 	return m->inputReady;
 }
 
+bool MediaTakeSctpStats(Media* m, SctpStats& stats) {
+	if (!m->sctp)
+		return false;
+	stats = SctpTakeStats(m->sctp);
+	return true;
+}
+
 bool MediaSendInput(Media* m, const std::string& packet) {
 	if (!m->inputReady || !m->sctp)
 		return false;
@@ -1351,6 +1364,11 @@ void MediaRequestKeyframe(Media* m) {
 void MediaSetVideoSink(Media* m, VideoSink sink, void* context) {
 	m->videoSink = sink;
 	m->videoContext = context;
+}
+
+void MediaSetAudioSink(Media* m, AudioSink sink, void* context) {
+	m->audioSink = sink;
+	m->audioContext = context;
 }
 
 void MediaDestroy(Media* m) {

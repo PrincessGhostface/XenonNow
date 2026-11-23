@@ -10,6 +10,8 @@
 #include "sdp.h"
 #include "webrtc.h"
 #include "video.h"
+#include "audio.h"
+#include "sctp.h"
 
 namespace {
 // 960x544 has 43% fewer pixels than 1280x720 for the console to decode, so each picture reaches the screen sooner;
@@ -619,6 +621,9 @@ void LogMediaStats(Media* media, DWORD since) {
 	Log("Delay: arrival to screen %u ms avg %u max, longest wait for a picture from the network %u ms, slowest decode %u ms, "
 		"deepest queue %u, slowest screen refresh %u ms", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
 		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs);
+	AudioStats a = AudioGetStats();
+	Log("Audio: %u packets, %u decoded, %u filled in, %u dropped, %u errors, %u underruns, most queued %u ms", a.packets,
+		a.decoded, a.concealed, a.dropped, a.errors, a.underruns, a.queuedMsMax);
 }
 
 // Sends the first connected controller as controller 0 when it changes, at least every 100 ms, and the heartbeat
@@ -659,6 +664,10 @@ void OnVideoPayload(void*, const unsigned char* payload, size_t length, uint16_t
 	VideoPacket(payload, length, seq, timestamp, marker);
 }
 
+void OnAudioPayload(void*, const unsigned char* payload, size_t length, uint16_t seq) {
+	AudioPacket(payload, length, seq);
+}
+
 // Answers the offer, connects ICE and DTLS, then streams until Back is pressed or the cloud PC ends it
 bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	Offer offer;
@@ -684,6 +693,11 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		return false;
 	}
 	MediaSetVideoSink(media, OnVideoPayload, nullptr);
+	// The stream works without sound, so a failure here is only logged
+	if (AudioStart(error))
+		MediaSetAudioSink(media, OnAudioPayload, nullptr);
+	else
+		Log("Audio: %s", error.c_str());
 	static InputPump pump;
 	InputInit(pump.encoder);
 	pump.haveLast = false;
@@ -764,7 +778,12 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		}
 		if (connectedAt && Ms() - lastStats >= 5000) {
 			LogMediaStats(media, connectedAt);
-			Log("Input: %s, %u controller updates sent", MediaInputReady(media) ? "ready" : "not ready", pump.sent);
+			SctpStats sctp;
+			memset(&sctp, 0, sizeof(sctp));
+			MediaTakeSctpStats(media, sctp);
+			Log("Input: %s, %u controller updates sent, resent %u after the timer and %u early, slowest acknowledgement "
+				"%u ms", MediaInputReady(media) ? "ready" : "not ready", pump.sent, sctp.retransmits, sctp.fastRetransmits,
+				sctp.slowestAckMs);
 			lastStats = Ms();
 		}
 		if (Ms() - outside > loopPeaks.outsideMs)
@@ -891,6 +910,7 @@ void GfnRun() {
 	if (sig.ws)
 		WsClose(sig.ws);
 	MediaDestroy(media);
+	AudioStop();
 	VideoStop();
 	if (passed)
 		UiSetStatus("Milestone 3 done: the stream was shown. Press Back to quit.");

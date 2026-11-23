@@ -1,0 +1,36 @@
+diff --git a/src/repacketizer.c b/src/repacketizer.c
+index 79798b0..c826ef7 100644
+--- a/src/repacketizer.c
++++ b/src/repacketizer.c
+@@ -157,8 +157,9 @@ opus_int32 opus_repacketizer_out_range_impl(OpusRepacketizer *rp, int begin, int
+    {
+       int j;
+       opus_int32 frame_ext_count;
++      int ret;
+       frame_ext_count = total_ext_count - ext_count;
+-      int ret = opus_packet_extensions_parse(rp->paddings[i], rp->padding_len[i],
++      ret = opus_packet_extensions_parse(rp->paddings[i], rp->padding_len[i],
+          &all_extensions[ext_count], &frame_ext_count);
+       if (ret<0)
+       {
+diff --git a/src/opus_encoder.c b/src/opus_encoder.c
+index d18d582..83e44b9 100644
+--- a/src/opus_encoder.c
++++ b/src/opus_encoder.c
+@@ -1558,6 +1558,7 @@ opus_int32 opus_encode_native(OpusEncoder *st, const opus_val16 *pcm, int frame_
+        int max_header_bytes;
+        opus_int32 repacketize_len;
+        opus_int32 max_len_sum;
++       int bak_to_mono;
+        opus_int32 tot_size=0;
+        unsigned char *curr_data;
+        int tmp_len;
+@@ -1606,7 +1607,7 @@ opus_int32 opus_encode_native(OpusEncoder *st, const opus_val16 *pcm, int frame_
+        opus_repacketizer_init(rp);
+ 
+ 
+-       int bak_to_mono = st->silk_mode.toMono;
++       bak_to_mono = st->silk_mode.toMono;
+        if (bak_to_mono)
+           st->force_channels = 1;
+        else
