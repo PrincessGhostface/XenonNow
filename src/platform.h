@@ -15,6 +15,8 @@ int LogCopyLines(char lines[][LOG_LINE_LENGTH], int max);
 
 // Starts XNet with Xbox Live security bypassed and Winsock, waits up to 15 s for an address
 bool NetInit();
+// A socket marked insecure, retail kernels drop plain TCP/UDP from any other
+SOCKET OpenSocket(int type, int protocol);
 
 void RandomBytes(void* buffer, size_t length);
 DWORD Ms();

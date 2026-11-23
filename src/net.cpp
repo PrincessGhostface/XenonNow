@@ -107,7 +107,7 @@ TlsConnection* TlsConnect(const std::string& host, int port, std::string& error)
 		return nullptr;
 
 	TlsConnection* connection = new TlsConnection;
-	connection->socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+	connection->socket = OpenSocket(SOCK_STREAM, IPPROTO_TCP);
 	mbedtls_ssl_init(&connection->ssl);
 	if (connection->socket == INVALID_SOCKET) {
 		error = "socket() failed";

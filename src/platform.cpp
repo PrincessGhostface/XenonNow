@@ -96,7 +96,7 @@ bool NetInit() {
 		return false;
 	}
 
-	logSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+	logSocket = OpenSocket(SOCK_DGRAM, IPPROTO_UDP);
 	if (logSocket != INVALID_SOCKET) {
 		BOOL on = TRUE;
 		setsockopt(logSocket, SOL_SOCKET, SO_BROADCAST, (const char*)&on, sizeof(on));
@@ -104,6 +104,20 @@ bool NetInit() {
 	Log("Network up, address %u.%u.%u.%u", address.ina.S_un.S_un_b.s_b1, address.ina.S_un.S_un_b.s_b2,
 		address.ina.S_un.S_un_b.s_b3, address.ina.S_un.S_un_b.s_b4);
 	return true;
+}
+
+// Undocumented socket options other 360 homebrew uses for the same thing
+#define SO_MARKINSECURE 0x5801
+#define SO_PRIVATE 0x5802
+
+SOCKET OpenSocket(int type, int protocol) {
+	SOCKET s = socket(AF_INET, type, protocol);
+	if (s != INVALID_SOCKET) {
+		BOOL on = TRUE;
+		setsockopt(s, SOL_SOCKET, SO_MARKINSECURE, (const char*)&on, sizeof(on));
+		setsockopt(s, SOL_SOCKET, SO_PRIVATE, (const char*)&on, sizeof(on));
+	}
+	return s;
 }
 
 void RandomBytes(void* buffer, size_t length) {
