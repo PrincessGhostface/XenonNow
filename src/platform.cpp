@@ -106,16 +106,15 @@ bool NetInit() {
 	return true;
 }
 
-// Undocumented socket options other 360 homebrew uses for the same thing
+// Undocumented socket option other 360 homebrew uses for the same thing. Don't add 0x5802 (private) with it,
+// that limits the socket to the local network
 #define SO_MARKINSECURE 0x5801
-#define SO_PRIVATE 0x5802
 
 SOCKET OpenSocket(int type, int protocol) {
 	SOCKET s = socket(AF_INET, type, protocol);
 	if (s != INVALID_SOCKET) {
 		BOOL on = TRUE;
 		setsockopt(s, SOL_SOCKET, SO_MARKINSECURE, (const char*)&on, sizeof(on));
-		setsockopt(s, SOL_SOCKET, SO_PRIVATE, (const char*)&on, sizeof(on));
 	}
 	return s;
 }

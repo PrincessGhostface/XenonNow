@@ -101,6 +101,14 @@ static bool Resolve(const std::string& host, IN_ADDR& address, std::string& erro
 	return ok;
 }
 
+static const char* AddressText(IN_ADDR address) {
+	static char text[16];
+	_snprintf(text, sizeof(text), "%u.%u.%u.%u", address.S_un.S_un_b.s_b1, address.S_un.S_un_b.s_b2,
+		address.S_un.S_un_b.s_b3, address.S_un.S_un_b.s_b4);
+	text[sizeof(text) - 1] = 0;
+	return text;
+}
+
 TlsConnection* TlsConnect(const std::string& host, int port, std::string& error) {
 	IN_ADDR address;
 	if (!Resolve(host, address, error))
@@ -121,7 +129,8 @@ TlsConnection* TlsConnect(const std::string& host, int port, std::string& error)
 	to.sin_addr = address;
 	if (connect(connection->socket, (sockaddr*)&to, sizeof(to)) == SOCKET_ERROR) {
 		char text[96];
-		_snprintf(text, sizeof(text), "connect to %s:%d failed (%d)", host.c_str(), port, WSAGetLastError());
+		_snprintf(text, sizeof(text), "connect to %s (%s):%d failed (%d)", host.c_str(), AddressText(address), port,
+			WSAGetLastError());
 		text[sizeof(text) - 1] = 0;
 		error = text;
 		TlsClose(connection);
