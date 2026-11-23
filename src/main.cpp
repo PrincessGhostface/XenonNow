@@ -42,5 +42,6 @@ void __cdecl main() {
 		if (g_quitRequested && workerDone)
 			break;
 	}
+	LogFlush();
 	XLaunchNewImage(XLAUNCH_KEYWORD_DEFAULT_APP, 0);
 }

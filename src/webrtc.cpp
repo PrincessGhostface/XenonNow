@@ -27,7 +27,7 @@ const int ICE_TIMEOUT_MS = 20000;
 const int REORDER_SLOTS = 1024;
 const int NACK_RETRY_MS = 40;
 const int NACK_TRIES = 4;
-const int GIVE_UP_MS = 180;
+const int GIVE_UP_MS = 250;
 const int PLI_INTERVAL_MS = 400;
 const int REPORT_INTERVAL_MS = 500;
 const int TWCC_INTERVAL_MS = 50;
@@ -70,6 +70,7 @@ struct Arrival {
 struct Missing {
 	uint16_t seq;
 	DWORD lastNack;
+	DWORD detected;
 	int tries;
 };
 
@@ -87,6 +88,7 @@ struct Media {
 	// ICE
 	unsigned char tieBreaker[8];
 	unsigned char transactions[8][12];
+	DWORD transactionSent[8];
 	int nextTransaction;
 	DWORD lastCheck, iceStart;
 	unsigned int checksSent;
@@ -136,6 +138,10 @@ struct Media {
 	int inputStream, partialStream;
 	bool inputReady;
 	InputEncoder* input;
+
+	// Diagnostics, peaks since MediaTakePeaks
+	DWORD lastRead;
+	MediaPeaks peaks;
 
 	// Outgoing SRTCP
 	SrtpKeys rtcpOut;
@@ -254,6 +260,7 @@ size_t StunFinish(unsigned char* p, size_t at, const std::string& password) {
 
 void SendCheck(Media* m) {
 	unsigned char* transaction = m->transactions[m->nextTransaction];
+	m->transactionSent[m->nextTransaction] = Ms();
 	m->nextTransaction = (m->nextTransaction + 1) % 8;
 	RandomBytes(transaction, 12);
 	unsigned char p[256];
@@ -278,8 +285,10 @@ void HandleStun(Media* m, const unsigned char* p, size_t length, const sockaddr_
 	if (type == 0x0101 || type == 0x0111) {
 		bool ours = false;
 		for (int i = 0; i < 8; i++)
-			if (memcmp(m->transactions[i], p + 8, 12) == 0)
+			if (memcmp(m->transactions[i], p + 8, 12) == 0) {
 				ours = true;
+				m->stats.rttMs = Ms() - m->transactionSent[i];
+			}
 		if (!ours)
 			return;
 		size_t at = 20;
@@ -837,18 +846,29 @@ void ReceiveVideo(Media* m, const unsigned char* payload, size_t length, uint16_
 		m->stats.recovered++;
 		for (size_t i = 0; i < m->missing.size(); i++)
 			if (m->missing[i].seq == seq) {
+				DWORD took = Ms() - m->missing[i].detected;
+				if (took > m->peaks.recoverMs)
+					m->peaks.recoverMs = took;
 				m->missing.erase(m->missing.begin() + i);
 				break;
 			}
 	}
 	int16_t beyond = (int16_t)(seq - m->highestSeq);
 	if (beyond > 0) {
+		unsigned int gapLength = 0;
 		for (uint16_t s = (uint16_t)(m->highestSeq + 1); s != seq; s++) {
 			Missing gap;
 			gap.seq = s;
 			gap.lastNack = 0;
+			gap.detected = Ms();
 			gap.tries = 0;
 			m->missing.push_back(gap);
+			gapLength++;
+		}
+		if (gapLength) {
+			m->peaks.gaps++;
+			if (gapLength > m->peaks.longestGap)
+				m->peaks.longestGap = gapLength;
 		}
 		if (seq < m->highestSeq)
 			m->cycles += 65536;
@@ -883,11 +903,16 @@ void DeliverVideo(Media* m) {
 		if (now - m->stalledSince < (DWORD)GIVE_UP_MS)
 			break;
 		// Waited long enough: give up on the whole gap, up to the next packet that's here
+		unsigned int skipped = 0;
 		while (!(m->slots[m->deliverSeq % REORDER_SLOTS].used && m->slots[m->deliverSeq % REORDER_SLOTS].seq == m->deliverSeq) &&
 			m->deliverSeq != (uint16_t)(m->highestSeq + 1)) {
 			m->stats.unrecovered++;
 			m->deliverSeq++;
+			skipped++;
 		}
+		m->peaks.givenUp++;
+		if (skipped > m->peaks.longestGivenUp)
+			m->peaks.longestGivenUp = skipped;
 		while (!m->missing.empty() && (int16_t)(m->missing.front().seq - m->deliverSeq) < 0)
 			m->missing.pop_front();
 		m->stalledSince = 0;
@@ -1083,6 +1108,9 @@ Media* MediaCreate(std::string& error) {
 	RandomBytes(&m->ownSsrc, sizeof(m->ownSsrc));
 	m->rtcpIndex = 0;
 	m->lastPli = m->lastReport = 0;
+	m->lastRead = 0;
+	memset(&m->peaks, 0, sizeof(m->peaks));
+	memset(m->transactionSent, 0, sizeof(m->transactionSent));
 	m->sctp = nullptr;
 	m->inputStream = m->partialStream = -1;
 	m->inputReady = false;
@@ -1140,6 +1168,9 @@ Media* MediaCreate(std::string& error) {
 		MediaDestroy(m);
 		return nullptr;
 	}
+	// A video keyframe arrives as one burst, ask for room for several
+	int wanted = 1024 * 1024;
+	setsockopt(m->socket, SOL_SOCKET, SO_RCVBUF, (const char*)&wanted, sizeof(wanted));
 	unsigned short random;
 	RandomBytes(&random, sizeof(random));
 	sockaddr_in local;
@@ -1159,6 +1190,9 @@ Media* MediaCreate(std::string& error) {
 	}
 	u_long nonBlocking = 1;
 	ioctlsocket(m->socket, FIONBIO, &nonBlocking);
+	int bufferSize = 0, optionLength = sizeof(bufferSize);
+	getsockopt(m->socket, SOL_SOCKET, SO_RCVBUF, (char*)&bufferSize, &optionLength);
+	Log("Media socket on port %d, receive buffer %d KB", m->localPort, bufferSize / 1024);
 	return m;
 }
 
@@ -1194,6 +1228,12 @@ void MediaSetTarget(Media* m, IN_ADDR address, int port) {
 	m->lastCheck = 0;
 }
 
+void Peak(unsigned int& peak, DWORD start) {
+	DWORD took = Ms() - start;
+	if (took > peak)
+		peak = took;
+}
+
 bool MediaPoll(Media* m, unsigned int timeoutMs) {
 	DWORD end = Ms() + timeoutMs;
 	unsigned char buffer[2048];
@@ -1211,10 +1251,15 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 				SendCheck(m);    // consent freshness, keeps the NAT mapping open too
 			}
 		}
+		DWORD section = Ms();
 		if (m->iceConnected && m->failure.empty())
 			DriveDtls(m);
+		Peak(m->peaks.dtlsMs, section);
 		if (m->srtpReady) {
+			section = Ms();
 			DeliverVideo(m);
+			Peak(m->peaks.deliverMs, section);
+			section = Ms();
 			bool nackDue = false;
 			for (size_t i = 0; i < m->missing.size() && !nackDue; i++)
 				nackDue = now - m->missing[i].lastNack >= (DWORD)NACK_RETRY_MS && m->missing[i].tries < NACK_TRIES;
@@ -1222,7 +1267,9 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 				SendFeedback(m, false);
 			if (m->twccId && (now - m->lastTwcc >= (DWORD)TWCC_INTERVAL_MS || m->arrivals.size() >= TWCC_MAX_PACKETS))
 				SendTransportFeedback(m);
+			Peak(m->peaks.feedbackMs, section);
 		}
+		section = Ms();
 		if (m->sctp) {
 			SctpPoll(m->sctp);
 			if (SctpEstablished(m->sctp) && m->inputStream < 0) {
@@ -1234,6 +1281,7 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 				Log("Input channel open");
 			}
 		}
+		Peak(m->peaks.sctpMs, section);
 
 		DWORD left = end - Ms();
 		if ((LONG)left < 0)
@@ -1242,7 +1290,13 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 		FD_ZERO(&readable);
 		FD_SET(m->socket, &readable);
 		timeval wait = { 0, (long)((left < 10 ? left : 10) * 1000) };
+		// The longest time nothing was read: packets pile up in the socket buffer meanwhile
+		DWORD before = Ms();
+		if (m->lastRead && before - m->lastRead > m->peaks.stallMs)
+			m->peaks.stallMs = before - m->lastRead;
 		if (select(0, &readable, NULL, NULL, &wait) > 0) {
+			section = Ms();
+			unsigned int batch = 0;
 			while (true) {
 				sockaddr_in from;
 				int fromLength = sizeof(from);
@@ -1250,12 +1304,23 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 				if (received <= 0)
 					break;
 				HandlePacket(m, buffer, (size_t)received, from);
+				batch++;
 			}
+			if (batch > m->peaks.batch)
+				m->peaks.batch = batch;
+			Peak(m->peaks.packetsMs, section);
 			if (m->srtpReady)
 				DeliverVideo(m);
 		}
+		m->lastRead = Ms();
 	} while ((LONG)(end - Ms()) > 0);
 	return m->failure.empty();
+}
+
+MediaPeaks MediaTakePeaks(Media* m) {
+	MediaPeaks peaks = m->peaks;
+	memset(&m->peaks, 0, sizeof(m->peaks));
+	return peaks;
 }
 
 void MediaSetInput(Media* m, InputEncoder* encoder) {

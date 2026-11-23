@@ -381,8 +381,11 @@ struct Signaling {
 	unsigned int localId, remoteId, ackCounter;
 	DWORD lastHeartbeat;
 	std::string offer;
-	std::vector<std::string> candidates;
-	bool closed;
+	std::vector<std::string> candidates;   // guarded by candidateLock once the signalling thread runs
+	CRITICAL_SECTION candidateLock;
+	volatile bool closed;
+	volatile bool stopThread;
+	HANDLE thread;
 };
 
 bool SignalingOpen(Signaling& s, const std::string& host, const std::string& path, const std::string& sessionId) {
@@ -480,8 +483,11 @@ void SignalingPump(Signaling& s, unsigned int timeoutMs) {
 			Json* payload = JsonParse(body);
 			if (JsonString(payload, "type") == "offer")
 				s.offer = JsonString(payload, "sdp");
-			else if (JsonGet(payload, "candidate"))
+			else if (JsonGet(payload, "candidate")) {
+				EnterCriticalSection(&s.candidateLock);
 				s.candidates.push_back(JsonString(payload, "candidate"));
+				LeaveCriticalSection(&s.candidateLock);
+			}
 			else
 				Log("Signalling: %.90s", body.c_str());
 			JsonFree(payload);
@@ -510,6 +516,31 @@ void ReportOffer(const std::string& sdp) {
 		p = end + 1;
 	}
 	Log("  %d candidates in the offer", candidates);
+}
+
+// During the stream the signalling socket gets its own thread: reading it can wait for a whole WebSocket frame,
+// which must never hold up the media loop
+DWORD WINAPI SignalingThread(LPVOID context) {
+	Signaling& s = *(Signaling*)context;
+	while (!s.stopThread && !s.closed)
+		SignalingPump(s, 100);
+	return 0;
+}
+
+void StartSignalingThread(Signaling& s) {
+	s.stopThread = false;
+	s.thread = CreateThread(nullptr, 64 * 1024, SignalingThread, &s, CREATE_SUSPENDED, nullptr);
+	XSetThreadProcessor(s.thread, 1);
+	ResumeThread(s.thread);
+}
+
+void StopSignalingThread(Signaling& s) {
+	if (!s.thread)
+		return;
+	s.stopThread = true;
+	WaitForSingleObject(s.thread, 2000);
+	CloseHandle(s.thread);
+	s.thread = nullptr;
 }
 
 // A literal address, or one encoded in the first label of NVIDIA's host names (77-111-249-145.cloudmatchbeta...)
@@ -546,16 +577,33 @@ bool ParseCandidate(const std::string& line, IN_ADDR& address, int& port) {
 	return address.s_addr != INADDR_NONE && port > 0;
 }
 
+// The slowest parts of the stream loop outside MediaPoll
+struct LoopPeaks {
+	unsigned int inputMs, outsideMs;
+};
+LoopPeaks loopPeaks;
+
 void LogMediaStats(Media* media, DWORD since) {
 	const MediaStats& st = MediaGetStats(media);
 	DWORD seconds = (Ms() - since) / 1000;
 	Log("Media: %u packets, %u kbit/s, video %u, audio %u, rtcp %u, auth failures %u, IDR %u, NACKs %u, recovered %u, "
 		"lost %u, PLIs %u, TWCC %u", st.packets, seconds ? st.bytes / 125 / seconds : 0, st.videoPackets, st.audioPackets,
 		st.rtcp, st.authFailures, st.idr, st.nacks, st.recovered, st.unrecovered, st.plis, st.twccReports);
+	MediaPeaks peaks = MediaTakePeaks(media);
+	Log("Loss: RTT %u ms, longest stall %u ms, biggest batch %u, gaps %u (longest %u), given up %u (longest %u), "
+		"slowest recovery %u ms", st.rttMs, peaks.stallMs, peaks.batch, peaks.gaps, peaks.longestGap, peaks.givenUp,
+		peaks.longestGivenUp, peaks.recoverMs);
+	Log("Slowest: packets %u ms, dtls %u, deliver %u, feedback %u, sctp %u, input %u, outside media %u", peaks.packetsMs,
+		peaks.dtlsMs, peaks.deliverMs, peaks.feedbackMs, peaks.sctpMs, loopPeaks.inputMs, loopPeaks.outsideMs);
+	memset(&loopPeaks, 0, sizeof(loopPeaks));
 	VideoStats v = VideoGetStats();
-	Log("Video: %u frames in, %u decoded (%u keyframes), %u dropped, %u packets lost, %u errors, decode %u ms avg %u max",
-		v.accessUnits, v.decoded, v.keyframes, v.dropped, v.lostPackets, v.decodeErrors,
-		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax);
+	Log("Video: %u frames in, %u decoded (%u keyframes), dropped %u (%u before the first keyframe, %u queue full), "
+		"%u damaged, %u errors, decode %u ms avg %u max, shown %u, not shown %u, longest gap on screen %u ms", v.accessUnits,
+		v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue, v.damaged, v.decodeErrors,
+		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax, v.shown, v.notShown, v.showGapMs);
+	Log("Delay: arrival to screen %u ms avg %u max, longest wait for a picture from the network %u ms, slowest decode %u ms, "
+		"deepest queue %u, slowest screen refresh %u ms", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
+		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs);
 }
 
 // Sends the first connected controller as controller 0 when it changes, at least every 100 ms, and the heartbeat
@@ -658,24 +706,37 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	Log("ICE checks to %s:%d", AddressText(server).c_str(), offer.port);
 	MediaSetTarget(media, server, offer.port);
 	UiSetStatus("Connecting the stream");
+	StartSignalingThread(sig);
 
 	DWORD start = Ms(), connectedAt = 0, lastStats = Ms();
 	size_t candidatesSeen = 0;
 	bool ok = true;
+	memset(&loopPeaks, 0, sizeof(loopPeaks));
 	while (!g_quitRequested && !sig.closed) {
 		if (!MediaPoll(media, 20)) {
 			ok = false;
 			break;
 		}
-		SignalingPump(sig, 0);
+		DWORD outside = Ms();
 		if (VideoWaitingForKeyframe())
 			MediaRequestKeyframe(media);
+		DWORD inputStart = Ms();
 		PumpInput(media, pump);
-		for (; candidatesSeen < sig.candidates.size(); candidatesSeen++) {
+		if (Ms() - inputStart > loopPeaks.inputMs)
+			loopPeaks.inputMs = Ms() - inputStart;
+		while (true) {
+			EnterCriticalSection(&sig.candidateLock);
+			std::string candidate;
+			bool have = candidatesSeen < sig.candidates.size();
+			if (have)
+				candidate = sig.candidates[candidatesSeen++];
+			LeaveCriticalSection(&sig.candidateLock);
+			if (!have)
+				break;
 			IN_ADDR address;
 			int port;
-			Log("Server candidate: %.80s", sig.candidates[candidatesSeen].c_str());
-			if (!MediaIceConnected(media) && ParseCandidate(sig.candidates[candidatesSeen], address, port)) {
+			Log("Server candidate: %.80s", candidate.c_str());
+			if (!MediaIceConnected(media) && ParseCandidate(candidate, address, port)) {
 				Log("ICE checks to %s:%d instead", AddressText(address).c_str(), port);
 				MediaSetTarget(media, address, port);
 			}
@@ -691,6 +752,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			Log("Input: %s, %u controller updates sent", MediaInputReady(media) ? "ready" : "not ready", pump.sent);
 			lastStats = Ms();
 		}
+		if (Ms() - outside > loopPeaks.outsideMs)
+			loopPeaks.outsideMs = Ms() - outside;
 		if (!connectedAt && Ms() - start > 45000) {
 			Log("Media: no connection after 45 s");
 			ok = false;
@@ -753,6 +816,8 @@ void GfnRun() {
 	Signaling sig;
 	sig.ws = nullptr;
 	sig.closed = false;
+	sig.thread = nullptr;
+	InitializeCriticalSection(&sig.candidateLock);
 	std::string signalingHost;
 	for (int attempt = 0; attempt < 300 && !g_quitRequested; attempt++) {
 		if (!HttpRequest("GET", std::string(CLOUDMATCH) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
@@ -806,6 +871,7 @@ void GfnRun() {
 	}
 	// End the session before anything else, so a hang while cleaning up can't leave it running
 	EndSession(tokens, sessionId, clientId);
+	StopSignalingThread(sig);
 	if (sig.ws)
 		WsClose(sig.ws);
 	MediaDestroy(media);

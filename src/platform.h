@@ -7,6 +7,8 @@
 // Log lines go to the screen, to game:\gfn360.log and as UDP broadcasts to port 47555 (tools\loglisten.py)
 void LogInit();
 void Log(const char* format, ...);
+// A thread writes the file about once a second, this writes out the rest now
+void LogFlush();
 
 #define LOG_LINE_LENGTH 110
 #define LOG_LINES 40

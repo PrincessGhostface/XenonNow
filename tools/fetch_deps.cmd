@@ -30,5 +30,8 @@ git -C "%XBMC%" fetch -q --depth 1 --filter=blob:none origin %XBMC_COMMIT%
 if errorlevel 1 exit /b 1
 git -C "%XBMC%" -c advice.detachedHead=false checkout -q FETCH_HEAD
 if errorlevel 1 exit /b 1
+rem Places new pthreads on hardware threads 4 and 5, so FFmpeg's decoder threads run in parallel
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-pthreads-affinity.patch"
+if errorlevel 1 (echo Applying the pthreads patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg

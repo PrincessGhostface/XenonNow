@@ -12,9 +12,76 @@ static HANDLE logFile = INVALID_HANDLE_VALUE;
 static SOCKET logSocket = INVALID_SOCKET;
 static IN_ADDR localAddress;
 
+// The log file, debug output and broadcast are written by a thread of its own: each of them takes long enough to
+// stall the stream (a single OutputDebugString or broadcast took 10-60 ms while streaming)
+static std::string pendingFile;
+static std::string pendingSend;    // lines for the debugger and the broadcast, each ending in a newline
+static CRITICAL_SECTION fileLock;
+static HANDLE fileWake;
+
+static void SendPending() {
+	std::string lines;
+	EnterCriticalSection(&logLock);
+	lines.swap(pendingSend);
+	LeaveCriticalSection(&logLock);
+	size_t start = 0;
+	while (start < lines.size()) {
+		size_t end = lines.find('\n', start);
+		if (end == std::string::npos)
+			end = lines.size();
+		std::string line = lines.substr(start, end - start);
+		OutputDebugStringA(line.c_str());
+		OutputDebugStringA("\n");
+		if (logSocket != INVALID_SOCKET) {
+			sockaddr_in to;
+			memset(&to, 0, sizeof(to));
+			to.sin_family = AF_INET;
+			to.sin_port = htons(47555);
+			to.sin_addr.s_addr = INADDR_BROADCAST;
+			sendto(logSocket, line.data(), (int)line.size(), 0, (sockaddr*)&to, sizeof(to));
+		}
+		start = end + 1;
+	}
+}
+
+static void WritePending() {
+	EnterCriticalSection(&fileLock);
+	SendPending();
+	std::string text;
+	EnterCriticalSection(&logLock);
+	text.swap(pendingFile);
+	LeaveCriticalSection(&logLock);
+	if (!text.empty() && logFile != INVALID_HANDLE_VALUE) {
+		DWORD written;
+		WriteFile(logFile, text.data(), (DWORD)text.size(), &written, NULL);
+		FlushFileBuffers(logFile);
+	}
+	LeaveCriticalSection(&fileLock);
+}
+
+static DWORD WINAPI LogWriter(LPVOID) {
+	DWORD lastWrite = Ms();
+	while (true) {
+		WaitForSingleObject(fileWake, 1000);
+		if (Ms() - lastWrite >= 1000) {
+			WritePending();
+			lastWrite = Ms();
+		} else {
+			EnterCriticalSection(&fileLock);
+			SendPending();
+			LeaveCriticalSection(&fileLock);
+		}
+	}
+}
+
 void LogInit() {
 	InitializeCriticalSection(&logLock);
+	InitializeCriticalSection(&fileLock);
 	logFile = CreateFileA("game:\\gfn360.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	fileWake = CreateEvent(NULL, FALSE, FALSE, NULL);
+	HANDLE writer = CreateThread(nullptr, 64 * 1024, LogWriter, nullptr, CREATE_SUSPENDED, nullptr);
+	XSetThreadProcessor(writer, 1);
+	ResumeThread(writer);
 }
 
 void Log(const char* format, ...) {
@@ -38,25 +105,19 @@ void Log(const char* format, ...) {
 	strncpy(logLines[logCount % LOG_LINES], line, LOG_LINE_LENGTH - 1);
 	logLines[logCount % LOG_LINES][LOG_LINE_LENGTH - 1] = 0;
 	logCount++;
-	OutputDebugStringA(line);
-	OutputDebugStringA("\n");
 	if (logFile != INVALID_HANDLE_VALUE) {
-		DWORD written;
-		line[lineLength] = '\r';
-		line[lineLength + 1] = '\n';
-		WriteFile(logFile, line, lineLength + 2, &written, NULL);
-		FlushFileBuffers(logFile);
-		line[lineLength] = 0;
+		pendingFile.append(line, lineLength);
+		pendingFile += "\r\n";
 	}
-	if (logSocket != INVALID_SOCKET) {
-		sockaddr_in to;
-		memset(&to, 0, sizeof(to));
-		to.sin_family = AF_INET;
-		to.sin_port = htons(47555);
-		to.sin_addr.s_addr = INADDR_BROADCAST;
-		sendto(logSocket, line, lineLength, 0, (sockaddr*)&to, sizeof(to));
-	}
+	pendingSend.append(line, lineLength);
+	pendingSend += '\n';
 	LeaveCriticalSection(&logLock);
+	if (fileWake)
+		SetEvent(fileWake);
+}
+
+void LogFlush() {
+	WritePending();
 }
 
 int LogCopyLines(char lines[][LOG_LINE_LENGTH], int max) {

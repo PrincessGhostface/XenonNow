@@ -1,0 +1,20 @@
+diff --git a/libraries/ffmpeg/vcproj/external/pthreads/create.c b/libraries/ffmpeg/vcproj/external/pthreads/create.c
+index 9e9388b..2a767be 100644
+--- a/libraries/ffmpeg/vcproj/external/pthreads/create.c
++++ b/libraries/ffmpeg/vcproj/external/pthreads/create.c
+@@ -219,6 +219,15 @@ pthread_create (pthread_t * tid,
+ 	  (void) ptw32_setthreadpriority (thread, SCHED_OTHER, priority);
+ 	}
+ 
++#if defined (_XBOX)
++      /* gfn360: a new thread would run on its creator's hardware thread. Alternate them between hardware threads 4
++       * and 5, the third core, so FFmpeg's decoder threads run in parallel and leave the app's cores alone. */
++      {
++	static LONG nextProcessor;
++	XSetThreadProcessor (threadH, 4 + (DWORD) (InterlockedIncrement (&nextProcessor) & 1));
++      }
++#endif
++
+       if (run)
+ 	{
+ 	  ResumeThread (threadH);

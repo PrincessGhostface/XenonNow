@@ -229,7 +229,7 @@ void CopyPlane(D3DTexture* texture, const unsigned char* source, int pitch, int 
 // Uploads the newest decoded picture when there is one, returns false while there's no video yet
 bool UploadVideo() {
 	VideoFrame frame;
-	if (!VideoLockFrame(frame))
+	if (!VideoLockFrame(frame, videoNumber))
 		return videoSet >= 0;
 	if (frame.width != videoWidth || frame.height != videoHeight) {
 		for (int set = 0; set < 2; set++)
@@ -271,6 +271,11 @@ void SetSampling(int sampler, D3DTEXTUREFILTERTYPE filter) {
 }  // namespace
 
 void UiFrame() {
+	static DWORD lastFrame;
+	DWORD now = Ms();
+	if (lastFrame && videoSet >= 0)
+		VideoNoteRender(now - lastFrame);
+	lastFrame = now;
 	// Textures written now were last drawn two frames ago, wait until the GPU is done with them
 	device->BlockUntilIdle();
 	bool video = UploadVideo();

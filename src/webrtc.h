@@ -11,6 +11,18 @@ struct MediaStats {
 	unsigned int videoPackets, rtxPackets, audioPackets, otherPackets;
 	unsigned int sps, pps, idr, frames;   // H.264 NAL units seen at the start of an access unit
 	unsigned int nacks, recovered, unrecovered, plis, twccReports;
+	unsigned int rttMs;     // from the last ICE consent check
+};
+
+// Diagnostics for packet loss: worst values since the last MediaTakePeaks
+struct MediaPeaks {
+	unsigned int stallMs;           // longest time the socket wasn't read
+	unsigned int batch;             // most packets waiting in one read
+	unsigned int gaps, longestGap;  // video sequence gaps seen, and the longest in packets
+	unsigned int givenUp, longestGivenUp;   // gaps skipped after waiting, and the longest
+	unsigned int recoverMs;         // slowest retransmission that still arrived
+	// The slowest run of each part of the media loop, to find what keeps it from reading the socket
+	unsigned int packetsMs, dtlsMs, deliverMs, feedbackMs, sctpMs;
 };
 
 // Generates the DTLS certificate and ICE credentials and binds the socket, before the answer is written
@@ -32,6 +44,7 @@ bool MediaPoll(Media* media, unsigned int timeoutMs);
 bool MediaIceConnected(Media* media);
 bool MediaDtlsConnected(Media* media);
 const MediaStats& MediaGetStats(Media* media);
+MediaPeaks MediaTakePeaks(Media* media);
 const std::string& MediaFailure(Media* media);
 
 // Called on the polling thread with each decrypted video RTP payload, in sequence order. Lost packets are NACKed and

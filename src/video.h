@@ -10,22 +10,34 @@ void VideoStop();
 // Network thread: one decrypted RTP payload of the video stream
 void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker);
 
-// Network thread: true while frames are being dropped until a keyframe comes
+// Network thread: true until the first keyframe, and after a damaged or skipped picture until the next one
 bool VideoWaitingForKeyframe();
 
 struct VideoStats {
 	unsigned int accessUnits, keyframes, decoded, dropped, lostPackets, decodeErrors;
+	unsigned int droppedWaiting, droppedQueue, damaged;   // dropped before the first keyframe, dropped with the queue
+	                                                      // full, decoded with a packet missing
 	unsigned int decodeMsTotal, decodeMsMax;
+	unsigned int shown, notShown;   // pictures put on screen, and decoded ones skipped over
+	unsigned int showGapMs;         // longest time without a new picture since the last VideoGetStats
+	// Since the last VideoGetStats: time from a picture's last packet to the screen, the longest wait between pictures
+	// arriving from the network, the slowest decode, and the deepest the decode queue got
+	unsigned int latencyMsTotal, latencyCount, latencyMsMax;
+	unsigned int arriveGapMs, windowDecodeMs, windowQueueMax;
+	unsigned int renderMs;          // the renderer's slowest frame since the last VideoGetStats
 	int width, height;
 };
 VideoStats VideoGetStats();
 
-// Render thread: the newest decoded picture in YUV 4:2:0, valid until VideoUnlockFrame
+// Render thread: the next decoded picture after number "after" in YUV 4:2:0, valid until VideoUnlockFrame. Pictures
+// come in order, one per call, unless the renderer has fallen more than two behind.
 struct VideoFrame {
 	int width, height;
 	const unsigned char* planes[3];
 	int pitches[3];
 	unsigned int number;    // counts up with every new picture
 };
-bool VideoLockFrame(VideoFrame& frame);
+bool VideoLockFrame(VideoFrame& frame, unsigned int after);
+// Render thread: how long a whole frame took, Present included
+void VideoNoteRender(unsigned int ms);
 void VideoUnlockFrame();

@@ -2,6 +2,7 @@
 #include "video.h"
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <deque>
 #include <vector>
 
@@ -21,19 +22,28 @@ HRESULT DmSetThreadContext(DWORD, PVOID) { return E_FAIL; }
 
 namespace {
 
-const int DECODE_THREADS = 3;
-const size_t MAX_QUEUE = 3;
-const int BUFFERS = 3;
+// FFmpeg's frame threads, one on each hardware thread of the third core (see tools/xbmc360-pthreads-affinity.patch).
+// Frame threads hand each picture out one packet late, a frame of delay; game:\decodethreads.txt containing 1 decodes
+// on a single thread instead, on the third core.
+const int DECODE_THREADS = 2;
+int decodeThreads;
+// About a quarter second at 30 fps: a slow keyframe must not push the next pictures out
+const size_t MAX_QUEUE = 8;
+// Decoded pictures waiting to be shown: a burst plays out one per screen refresh instead of being skipped
+const int BUFFERS = 5;
+// Further behind than this, the renderer jumps ahead to keep the delay down
+const unsigned int MAX_BACKLOG = 1;
 
 struct AccessUnit {
 	std::vector<unsigned char> data;
 	bool key;
+	DWORD arrived;
 };
 
 // Depacketizer state, network thread only
 std::vector<unsigned char> au;
 uint32_t auTimestamp;
-bool auBroken, auKey, fuActive, haveSeq, waitKeyframe;
+bool auBroken, auKey, fuActive, haveSeq, waitKeyframe, needKeyframe;
 uint16_t nextSeq;
 
 // Shared between the threads
@@ -44,8 +54,12 @@ volatile bool stopping;
 std::deque<AccessUnit*> queue;
 VideoStats stats;
 
-// Decoded pictures: the decoder writes one that is neither the newest nor being drawn
+// Decoded pictures, numbered in decoding order (0 while empty or being written). The decoder overwrites the oldest
+// one the renderer isn't reading.
 unsigned char* buffers[BUFFERS];
+unsigned int numbers[BUFFERS];
+DWORD arrivals[BUFFERS];    // when each picture's last packet came in
+DWORD lastShown, lastArrival;
 int bufferWidth, bufferHeight;
 int newest = -1, reading = -1;
 unsigned int pictureNumber;
@@ -69,21 +83,37 @@ void FinishAccessUnit() {
 		return;
 	EnterCriticalSection(&lock);
 	stats.accessUnits++;
-	bool drop = auBroken || (waitKeyframe && !auKey) || queue.size() >= MAX_QUEUE;
-	if (drop) {
+	DWORD now = Ms();
+	if (lastArrival && now - lastArrival > stats.arriveGapMs)
+		stats.arriveGapMs = now - lastArrival;
+	lastArrival = now;
+	// Until the first keyframe there's nothing to decode against. After that a damaged or skipped picture is decoded
+	// past: FFmpeg conceals the damage, a keyframe is asked for, and the picture keeps moving instead of freezing.
+	if (waitKeyframe && !auKey) {
 		stats.dropped++;
-		// Pictures after a missing one would decode with garbage, wait for the next keyframe instead
-		waitKeyframe = true;
+		stats.droppedWaiting++;
+	} else if (queue.size() >= MAX_QUEUE) {
+		stats.dropped++;
+		stats.droppedQueue++;
+		needKeyframe = true;
 	} else {
 		if (auKey) {
 			stats.keyframes++;
 			waitKeyframe = false;
+			needKeyframe = false;
+		}
+		if (auBroken) {
+			stats.damaged++;
+			needKeyframe = true;
 		}
 		AccessUnit* unit = new AccessUnit;
 		unit->data.swap(au);
 		unit->data.resize(unit->data.size() + FF_INPUT_BUFFER_PADDING_SIZE, 0);
 		unit->key = auKey;
+		unit->arrived = now;
 		queue.push_back(unit);
+		if (queue.size() > stats.windowQueueMax)
+			stats.windowQueueMax = (unsigned int)queue.size();
 		SetEvent(wakeDecoder);
 	}
 	LeaveCriticalSection(&lock);
@@ -91,7 +121,7 @@ void FinishAccessUnit() {
 	auBroken = auKey = fuActive = false;
 }
 
-void StorePicture() {
+void StorePicture(DWORD arrived) {
 	int w = context->width, h = context->height;
 	EnterCriticalSection(&lock);
 	if (w != bufferWidth || h != bufferHeight) {
@@ -102,6 +132,7 @@ void StorePicture() {
 		for (int i = 0; i < BUFFERS; i++) {
 			delete[] buffers[i];
 			buffers[i] = new unsigned char[w * h * 3 / 2];
+			numbers[i] = 0;
 		}
 		bufferWidth = w;
 		bufferHeight = h;
@@ -110,9 +141,11 @@ void StorePicture() {
 		stats.height = h;
 		Log("Video: %dx%d", w, h);
 	}
-	int target = 0;
-	while (target == newest || target == reading)
-		target++;
+	int target = -1;
+	for (int i = 0; i < BUFFERS; i++)
+		if (i != reading && (target < 0 || numbers[i] < numbers[target]))
+			target = i;
+	numbers[target] = 0;
 	LeaveCriticalSection(&lock);
 
 	unsigned char* out = buffers[target];
@@ -127,11 +160,20 @@ void StorePicture() {
 
 	EnterCriticalSection(&lock);
 	newest = target;
-	pictureNumber++;
+	numbers[target] = ++pictureNumber;
+	arrivals[target] = arrived;
 	LeaveCriticalSection(&lock);
 }
 
-DWORD WINAPI DecodeThread(LPVOID) {
+HANDLE opened;
+volatile bool openOk;
+
+DWORD WINAPI DecodeThread(LPVOID codec) {
+	// FFmpeg starts its frame threads here, so they begin on this hardware thread and not on the network one
+	openOk = avcodec_open2(context, (AVCodec*)codec, nullptr) >= 0;
+	SetEvent(opened);
+	if (!openOk)
+		return 0;
 	while (!stopping) {
 		WaitForSingleObject(wakeDecoder, 100);
 		while (!stopping) {
@@ -150,6 +192,8 @@ DWORD WINAPI DecodeThread(LPVOID) {
 			packet.size = (int)(unit->data.size() - FF_INPUT_BUFFER_PADDING_SIZE);
 			if (unit->key)
 				packet.flags |= AV_PKT_FLAG_KEY;
+			// Frame threads hand pictures out a packet or more later; the arrival time travels with them as the pts
+			packet.pts = unit->arrived;
 			int gotPicture = 0;
 			DWORD start = Ms();
 			int result = avcodec_decode_video2(context, picture, &gotPicture, &packet);
@@ -159,13 +203,15 @@ DWORD WINAPI DecodeThread(LPVOID) {
 			stats.decodeMsTotal += took;
 			if (took > stats.decodeMsMax)
 				stats.decodeMsMax = took;
+			if (took > stats.windowDecodeMs)
+				stats.windowDecodeMs = took;
 			if (result < 0)
 				stats.decodeErrors++;
 			else if (gotPicture)
 				stats.decoded++;
 			LeaveCriticalSection(&lock);
 			if (result >= 0 && gotPicture)
-				StorePicture();
+				StorePicture(picture->pkt_pts != AV_NOPTS_VALUE ? (DWORD)picture->pkt_pts : 0);
 		}
 	}
 	return 0;
@@ -194,6 +240,7 @@ bool VideoStart(std::string& error) {
 		avcodec_register(&ff_h264_decoder);
 		InitializeCriticalSection(&lock);
 		wakeDecoder = CreateEvent(NULL, FALSE, FALSE, NULL);
+		opened = CreateEvent(NULL, FALSE, FALSE, NULL);
 	}
 	AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
 	context = codec ? avcodec_alloc_context3(codec) : nullptr;
@@ -202,8 +249,13 @@ bool VideoStart(std::string& error) {
 		error = "FFmpeg has no H.264 decoder";
 		return false;
 	}
-	context->thread_count = DECODE_THREADS;
-	context->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
+	decodeThreads = DECODE_THREADS;
+	std::string threads;
+	if (ReadFileString("game:\\decodethreads.txt", threads) && atoi(threads.c_str()) >= 1 &&
+		atoi(threads.c_str()) <= DECODE_THREADS)
+		decodeThreads = atoi(threads.c_str());
+	context->thread_count = decodeThreads;
+	context->thread_type = decodeThreads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
 	context->flags2 |= CODEC_FLAG2_FAST;
 	// game:\fastdecode.txt skips the deblocking filter: faster, a little blocky
 	std::string flag;
@@ -211,19 +263,26 @@ bool VideoStart(std::string& error) {
 		context->skip_loop_filter = AVDISCARD_ALL;
 		Log("Video: deblocking off (fastdecode.txt)");
 	}
-	if (avcodec_open2(context, codec, nullptr) < 0) {
-		error = "opening the H.264 decoder failed";
-		return false;
-	}
 	au.clear();
 	auBroken = auKey = fuActive = haveSeq = false;
 	waitKeyframe = true;
+	needKeyframe = false;
 	memset(&stats, 0, sizeof(stats));
+	lastShown = lastArrival = 0;
 	stopping = false;
-	decoderThread = CreateThread(nullptr, 256 * 1024, DecodeThread, nullptr, CREATE_SUSPENDED, nullptr);
-	XSetThreadProcessor(decoderThread, 4);
+	decoderThread = CreateThread(nullptr, 256 * 1024, DecodeThread, codec, CREATE_SUSPENDED, nullptr);
+	// It mostly waits on FFmpeg's threads, so it shares the first core with the renderer and leaves the third to them
+	// On a single thread it does the decoding itself, so it gets the third core
+	XSetThreadProcessor(decoderThread, decodeThreads > 1 ? 1 : 4);
 	ResumeThread(decoderThread);
-	Log("Video: H.264 decoder ready, %d threads", DECODE_THREADS);
+	WaitForSingleObject(opened, INFINITE);
+	if (!openOk) {
+		CloseHandle(decoderThread);
+		decoderThread = nullptr;
+		error = "opening the H.264 decoder failed";
+		return false;
+	}
+	Log("Video: H.264 decoder ready, %d threads", decodeThreads);
 	return true;
 }
 
@@ -279,28 +338,55 @@ void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint
 }
 
 bool VideoWaitingForKeyframe() {
-	return waitKeyframe;
+	return waitKeyframe || needKeyframe;
 }
 
 VideoStats VideoGetStats() {
 	EnterCriticalSection(&lock);
 	VideoStats copy = stats;
+	// Peaks and averages per call
+	stats.showGapMs = 0;
+	stats.latencyMsTotal = stats.latencyCount = stats.latencyMsMax = 0;
+	stats.arriveGapMs = stats.windowDecodeMs = stats.windowQueueMax = 0;
+	stats.renderMs = 0;
 	LeaveCriticalSection(&lock);
 	return copy;
 }
 
-bool VideoLockFrame(VideoFrame& frame) {
+bool VideoLockFrame(VideoFrame& frame, unsigned int after) {
 	if (!wakeDecoder)
 		return false;
 	EnterCriticalSection(&lock);
-	if (newest < 0) {
+	// The oldest picture not shown yet, unless that's too far behind the newest
+	unsigned int floor = pictureNumber > MAX_BACKLOG ? pictureNumber - MAX_BACKLOG : 1;
+	if (floor <= after)
+		floor = after + 1;
+	int chosen = -1;
+	for (int i = 0; i < BUFFERS; i++)
+		if (numbers[i] >= floor && (chosen < 0 || numbers[i] < numbers[chosen]))
+			chosen = i;
+	if (chosen < 0) {
 		LeaveCriticalSection(&lock);
 		return false;
 	}
-	reading = newest;
+	DWORD now = Ms();
+	stats.shown++;
+	if (after && numbers[chosen] > after + 1)
+		stats.notShown += numbers[chosen] - after - 1;
+	if (lastShown && now - lastShown > stats.showGapMs)
+		stats.showGapMs = now - lastShown;
+	lastShown = now;
+	if (arrivals[chosen]) {
+		DWORD latency = now - arrivals[chosen];
+		stats.latencyMsTotal += latency;
+		stats.latencyCount++;
+		if (latency > stats.latencyMsMax)
+			stats.latencyMsMax = latency;
+	}
+	reading = chosen;
 	frame.width = bufferWidth;
 	frame.height = bufferHeight;
-	frame.number = pictureNumber;
+	frame.number = numbers[chosen];
 	unsigned char* base = buffers[reading];
 	frame.planes[0] = base;
 	frame.planes[1] = base + bufferWidth * bufferHeight;
@@ -309,6 +395,13 @@ bool VideoLockFrame(VideoFrame& frame) {
 	frame.pitches[1] = frame.pitches[2] = bufferWidth / 2;
 	LeaveCriticalSection(&lock);
 	return true;
+}
+
+void VideoNoteRender(unsigned int ms) {
+	EnterCriticalSection(&lock);
+	if (ms > stats.renderMs)
+		stats.renderMs = ms;
+	LeaveCriticalSection(&lock);
 }
 
 void VideoUnlockFrame() {

@@ -37,6 +37,10 @@ Output: `build\gfn360.xex`. During a stream Back goes to the game; Back + Start 
 XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
 builds over the network on consoles running xbdm.
 
+Optional files next to `default.xex`: `fastdecode.txt` skips H.264 deblocking (faster, a little blocky), and
+`decodethreads.txt` containing `1` decodes on one thread instead of two. On a stock console one thread is too slow
+for 30 fps.
+
 ## Third-party code
 
 - mbedTLS 2.28.10 (Apache-2.0), with `tools/mbedtls-2.28.10-c89.patch` for the SDK's C89 compiler
