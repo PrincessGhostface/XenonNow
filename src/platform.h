@@ -30,3 +30,5 @@ bool WriteFileString(const char* path, const std::string& text);
 
 // Set by the main thread when the user asks to quit, the worker finishes what it's doing first
 extern volatile bool g_quitRequested;
+// Set by the worker while a stream runs: Back belongs to the game then, Back+Start quits
+extern volatile bool g_streaming;

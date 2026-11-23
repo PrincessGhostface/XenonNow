@@ -2,6 +2,8 @@
 // ICE-lite server, DTLS 1.2 with use_srtp (RFC 5764) through mbedTLS, and SRTP (RFC 3711) decryption.
 #include "webrtc.h"
 #include "net.h"
+#include "sctp.h"
+#include "input.h"
 #include <mbedtls/ssl.h>
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/pk.h>
@@ -128,6 +130,12 @@ struct Media {
 	uint16_t twccNext;
 	unsigned char twccCount;
 	DWORD lastTwcc;
+
+	// Data channels: SCTP inside DTLS, our input channels and the server's control channel
+	Sctp* sctp;
+	int inputStream, partialStream;
+	bool inputReady;
+	InputEncoder* input;
 
 	// Outgoing SRTCP
 	SrtpKeys rtcpOut;
@@ -415,6 +423,27 @@ void SrtcpSetup(SrtpKeys& k, const unsigned char masterKey[16], const unsigned c
 	k.tagLength = 10;    // SRTCP keeps the 80-bit tag in both profiles (RFC 5764 4.1.2)
 }
 
+void SctpToDtls(void* context, const unsigned char* data, size_t length) {
+	Media* m = (Media*)context;
+	mbedtls_ssl_write(&m->ssl, data, length);
+}
+
+void OnChannelMessage(void* context, int stream, const std::string& label, const unsigned char* data, size_t length) {
+	Media* m = (Media*)context;
+	if (stream == m->inputStream) {
+		if (m->input && InputHandshake(*m->input, data, length)) {
+			m->inputReady = true;
+			Log("Input channel ready, protocol v%d", m->input->version);
+		}
+		return;
+	}
+	if (label == "control_channel") {
+		Log("Control: %.100s", std::string((const char*)data, length).c_str());
+		return;
+	}
+	Log("Data channel \"%s\": %u bytes", label.c_str(), (unsigned)length);
+}
+
 void OnHandshakeDone(Media* m) {
 	const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&m->ssl);
 	if (!peer) {
@@ -456,6 +485,8 @@ void OnHandshakeDone(Media* m) {
 	m->dtlsConnected = true;
 	Log("DTLS connected in %u ms: %s, SRTP %s, certificate fingerprint verified", Ms() - m->dtlsStart,
 		mbedtls_ssl_get_ciphersuite(&m->ssl), tagLength == 10 ? "AES128_CM_HMAC_SHA1_80" : "AES128_CM_HMAC_SHA1_32");
+	m->sctp = SctpCreate(SctpToDtls, OnChannelMessage, m);
+	SctpStart(m->sctp);
 }
 
 void DriveDtls(Media* m) {
@@ -478,8 +509,11 @@ void DriveDtls(Media* m) {
 	unsigned char buffer[1500];
 	while (!m->dtlsQueue.empty()) {
 		int result = mbedtls_ssl_read(&m->ssl, buffer, sizeof(buffer));
-		if (result > 0)
+		if (result > 0) {
 			m->dataChannelBytes += result;
+			if (m->sctp)
+				SctpReceive(m->sctp, buffer, (size_t)result);
+		}
 		else if (result == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || result == 0) {
 			Fail(m, "the server closed DTLS");
 			return;
@@ -1049,6 +1083,10 @@ Media* MediaCreate(std::string& error) {
 	RandomBytes(&m->ownSsrc, sizeof(m->ownSsrc));
 	m->rtcpIndex = 0;
 	m->lastPli = m->lastReport = 0;
+	m->sctp = nullptr;
+	m->inputStream = m->partialStream = -1;
+	m->inputReady = false;
+	m->input = nullptr;
 	m->twccId = 0;
 	m->twccStarted = false;
 	m->twccNext = 0;
@@ -1185,6 +1223,17 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 			if (m->twccId && (now - m->lastTwcc >= (DWORD)TWCC_INTERVAL_MS || m->arrivals.size() >= TWCC_MAX_PACKETS))
 				SendTransportFeedback(m);
 		}
+		if (m->sctp) {
+			SctpPoll(m->sctp);
+			if (SctpEstablished(m->sctp) && m->inputStream < 0) {
+				m->inputStream = SctpOpenChannel(m->sctp, "input_channel_v1", 0);
+				m->partialStream = SctpOpenChannel(m->sctp, "input_channel_partially_reliable", 300);
+			}
+			if (!m->inputReady && m->inputStream >= 0 && SctpChannelOpen(m->sctp, m->inputStream)) {
+				m->inputReady = true;
+				Log("Input channel open");
+			}
+		}
 
 		DWORD left = end - Ms();
 		if ((LONG)left < 0)
@@ -1209,6 +1258,20 @@ bool MediaPoll(Media* m, unsigned int timeoutMs) {
 	return m->failure.empty();
 }
 
+void MediaSetInput(Media* m, InputEncoder* encoder) {
+	m->input = encoder;
+}
+
+bool MediaInputReady(Media* m) {
+	return m->inputReady;
+}
+
+bool MediaSendInput(Media* m, const std::string& packet) {
+	if (!m->inputReady || !m->sctp)
+		return false;
+	return SctpSend(m->sctp, m->inputStream, (const unsigned char*)packet.data(), packet.size());
+}
+
 void MediaSetTransportCc(Media* m, int extensionId) {
 	m->twccId = extensionId;
 }
@@ -1228,6 +1291,7 @@ void MediaSetVideoSink(Media* m, VideoSink sink, void* context) {
 void MediaDestroy(Media* m) {
 	if (!m)
 		return;
+	SctpDestroy(m->sctp);
 	if (m->dtlsConnected)
 		mbedtls_ssl_close_notify(&m->ssl);
 	if (m->srtpReady) {

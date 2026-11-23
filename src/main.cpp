@@ -25,7 +25,11 @@ void __cdecl main() {
 		bool back = false;
 		for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
 			XINPUT_STATE state;
-			if (XInputGetState(i, &state) == ERROR_SUCCESS && (state.Gamepad.wButtons & XINPUT_GAMEPAD_BACK))
+			if (XInputGetState(i, &state) != ERROR_SUCCESS)
+				continue;
+			WORD buttons = state.Gamepad.wButtons;
+			// During a stream Back is the game's, quitting takes Back and Start together
+			if ((buttons & XINPUT_GAMEPAD_BACK) && (!g_streaming || (buttons & XINPUT_GAMEPAD_START)))
 				back = true;
 		}
 		if (back && !g_quitRequested) {

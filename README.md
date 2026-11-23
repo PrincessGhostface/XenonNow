@@ -1,7 +1,7 @@
 # gfn360
 
 An unofficial GeForce NOW client for the Xbox 360 (BadUpdate / RGH, dashboard XEX). Work in progress: it signs in,
-starts a session and shows the game's video on the TV. There is no controller input or sound yet.
+starts a session, shows the game's video on the TV and sends your controller to the game. There is no sound yet.
 
 Not affiliated with NVIDIA. You need your own NVIDIA account. NVIDIA's terms of use don't allow unofficial clients,
 so use a spare account.
@@ -20,7 +20,7 @@ Tokens and session dumps go to `secrets/` and `build/`, which git ignores. On th
 | 2. ICE, DTLS-SRTP, decrypted H.264 | works on the console |
 | 3. Decoding and showing the video | works on the console, about 22 ms per 720p frame |
 | 4. Sound (Opus) | to do |
-| 5. Controller input (data channel) | to do |
+| 5. Controller input (data channel) | works on the console |
 | 6. An app around it (game list, settings) | to do |
 
 ## Building
@@ -33,7 +33,7 @@ python -I tools\build_ffmpeg.py
 build.cmd
 ```
 
-Output: `build\gfn360.xex`. Copy it to the console as `gfn360\default.xex` and launch it from the dashboard or
+Output: `build\gfn360.xex`. During a stream Back goes to the game; Back + Start together quits. Copy it to the console as `gfn360\default.xex` and launch it from the dashboard or
 XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
 builds over the network on consoles running xbdm.
 

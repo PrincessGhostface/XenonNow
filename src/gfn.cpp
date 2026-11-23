@@ -10,6 +10,7 @@
 #include "sdp.h"
 #include "webrtc.h"
 #include "video.h"
+#include "input.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <vector>
@@ -557,6 +558,40 @@ void LogMediaStats(Media* media, DWORD since) {
 		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax);
 }
 
+// Sends the first connected controller as controller 0 when it changes, at least every 100 ms, and the heartbeat
+struct InputPump {
+	InputEncoder encoder;
+	XINPUT_GAMEPAD last;
+	bool haveLast;
+	DWORD lastSent, lastHeartbeat;
+	unsigned int sent;
+};
+
+void PumpInput(Media* media, InputPump& pump) {
+	if (!MediaInputReady(media))
+		return;
+	DWORD now = Ms();
+	if (now - pump.lastHeartbeat >= 2000) {
+		MediaSendInput(media, InputHeartbeat(pump.encoder));
+		pump.lastHeartbeat = now;
+	}
+	XINPUT_STATE state;
+	bool found = false;
+	for (DWORD i = 0; i < XUSER_MAX_COUNT && !found; i++)
+		found = XInputGetState(i, &state) == ERROR_SUCCESS;
+	if (!found)
+		memset(&state, 0, sizeof(state));
+	bool changed = !pump.haveLast || memcmp(&pump.last, &state.Gamepad, sizeof(state.Gamepad)) != 0;
+	if (changed || now - pump.lastSent >= 100) {
+		if (MediaSendInput(media, InputGamepad(pump.encoder, 0, 1, state.Gamepad))) {
+			pump.last = state.Gamepad;
+			pump.haveLast = true;
+			pump.lastSent = now;
+			pump.sent++;
+		}
+	}
+}
+
 void OnVideoPayload(void*, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker) {
 	VideoPacket(payload, length, seq, timestamp, marker);
 }
@@ -586,6 +621,12 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		return false;
 	}
 	MediaSetVideoSink(media, OnVideoPayload, nullptr);
+	static InputPump pump;
+	InputInit(pump.encoder);
+	pump.haveLast = false;
+	pump.lastSent = pump.lastHeartbeat = 0;
+	pump.sent = 0;
+	MediaSetInput(media, &pump.encoder);
 
 	Answer answer;
 	answer.ufrag = MediaUfrag(media);
@@ -629,6 +670,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		SignalingPump(sig, 0);
 		if (VideoWaitingForKeyframe())
 			MediaRequestKeyframe(media);
+		PumpInput(media, pump);
 		for (; candidatesSeen < sig.candidates.size(); candidatesSeen++) {
 			IN_ADDR address;
 			int port;
@@ -641,10 +683,12 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		if (MediaDtlsConnected(media) && !connectedAt) {
 			connectedAt = Ms();
 			lastStats = connectedAt;
+			g_streaming = true;
 			UiSetStatus("Receiving the stream");
 		}
 		if (connectedAt && Ms() - lastStats >= 5000) {
 			LogMediaStats(media, connectedAt);
+			Log("Input: %s, %u controller updates sent", MediaInputReady(media) ? "ready" : "not ready", pump.sent);
 			lastStats = Ms();
 		}
 		if (!connectedAt && Ms() - start > 45000) {
@@ -653,6 +697,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			break;
 		}
 	}
+	g_streaming = false;
 	if (connectedAt)
 		LogMediaStats(media, connectedAt);
 	VideoStats v = VideoGetStats();
@@ -667,7 +712,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 }  // namespace
 
 void GfnRun() {
-	Log("gfn360 milestone 3: stream and show the video, Back quits");
+	Log("gfn360: stream with controller input, Back+Start quits");
 	UiSetStatus("Starting the network");
 	if (!NetInit())
 		return UiSetStatus("No network, check the cable and restart");

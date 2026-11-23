@@ -39,6 +39,11 @@ const std::string& MediaFailure(Media* media);
 typedef void (*VideoSink)(void* context, const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp,
 	bool marker);
 void MediaSetVideoSink(Media* media, VideoSink sink, void* context);
+// Input over the "input_channel_v1" data channel. The encoder learns the server's protocol version from its handshake.
+struct InputEncoder;
+void MediaSetInput(Media* media, InputEncoder* encoder);
+bool MediaInputReady(Media* media);
+bool MediaSendInput(Media* media, const std::string& packet);
 // Turns on transport-wide congestion control feedback for this RTP header extension id
 void MediaSetTransportCc(Media* media, int extensionId);
 // Asks the server for a keyframe (RTCP PLI), at most every 400 ms

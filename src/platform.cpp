@@ -3,6 +3,7 @@
 #include <stdarg.h>
 
 volatile bool g_quitRequested = false;
+volatile bool g_streaming = false;
 
 static CRITICAL_SECTION logLock;
 static char logLines[LOG_LINES][LOG_LINE_LENGTH];
