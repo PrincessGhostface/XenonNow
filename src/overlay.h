@@ -17,7 +17,8 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 	XINPUT_GAMEPAD& toGame);
 
 // For drawing, render thread
-const int KEYBOARD_ROWS = 5, KEYBOARD_COLUMNS = 12;
+const int KEYBOARD_ROWS = 6, KEYBOARD_COLUMNS = 12;
+const int KEYBOARD_SPECIAL_ROW = 4;    // Shift, Space, Enter, arrows...; Insert, End, Page Up/Down and F keys below it
 const int MENU_ROWS = 4;
 struct OverlayView {
 	bool menu;              // the Back + Start menu is open

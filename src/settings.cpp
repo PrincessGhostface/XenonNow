@@ -3,7 +3,7 @@
 #include <stdlib.h>
 #include <stdio.h>
 
-const int BITRATE_CHOICES[] = { 5000, 8000, 12000, 15000 };
+const int BITRATE_CHOICES[] = { 1000, 2000, 3000, 5000, 8000, 12000, 15000 };
 const int BITRATE_CHOICE_COUNT = sizeof(BITRATE_CHOICES) / sizeof(BITRATE_CHOICES[0]);
 
 namespace {
@@ -37,6 +37,7 @@ Settings SettingsLoad() {
 	s.hd = ReadFileString("game:\\hd.txt", flag);
 	s.deblocking = !ReadFileString("game:\\fastdecode.txt", flag);
 	s.maxKbps = 8000;
+	s.fps = 30;
 	std::string text;
 	if (!ReadFileString(PATH, text))
 		return s;
@@ -46,6 +47,9 @@ Settings SettingsLoad() {
 	value = Value(text, "deblocking");
 	if (!value.empty())
 		s.deblocking = value != "off";
+	value = Value(text, "fps");
+	if (value == "60")
+		s.fps = 60;
 	value = Value(text, "max_kbps");
 	int kbps = atoi(value.c_str());
 	for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
@@ -56,8 +60,8 @@ Settings SettingsLoad() {
 
 bool SettingsSave(const Settings& s) {
 	char text[160];
-	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nmax_kbps=%d\r\n", s.hd ? "1280x720" : "960x544",
-		s.deblocking ? "on" : "off", s.maxKbps);
+	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\n",
+		s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps, s.maxKbps);
 	text[sizeof(text) - 1] = 0;
 	return WriteFileString(PATH, text);
 }

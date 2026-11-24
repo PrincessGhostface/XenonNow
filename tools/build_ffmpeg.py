@@ -6,6 +6,7 @@ gfn360 only registers the H.264 decoder, so the linker drops the other codecs.
 
   python -I tools\build_ffmpeg.py
 """
+import glob
 import os
 import re
 import subprocess
@@ -59,6 +60,9 @@ def main():
             print(name + ".lib is built")
             continue
         files = sources(project)
+        if name == "avcodec":
+            # gfn360's own VMX128 versions of the hottest decoder functions (hooked in by xbmc360-h264-vmx.patch)
+            files += sorted(glob.glob(os.path.join(ROOT, "vmx", "*.c")))
         # Same file names in different folders (libavcodec\ppc\...) get their own object folder
         groups = {}
         for path in files:

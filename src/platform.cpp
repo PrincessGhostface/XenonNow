@@ -168,8 +168,9 @@ bool NetInit() {
 		BOOL on = TRUE;
 		setsockopt(logSocket, SOL_SOCKET, SO_BROADCAST, (const char*)&on, sizeof(on));
 	}
-	Log("Network up, address %u.%u.%u.%u", address.ina.S_un.S_un_b.s_b1, address.ina.S_un.S_un_b.s_b2,
-		address.ina.S_un.S_un_b.s_b3, address.ina.S_un.S_un_b.s_b4);
+	Log("Network up, address %u.%u.%u.%u (status %x, %s)", address.ina.S_un.S_un_b.s_b1, address.ina.S_un.S_un_b.s_b2,
+		address.ina.S_un.S_un_b.s_b3, address.ina.S_un.S_un_b.s_b4, status,
+		(status & XNET_GET_XNADDR_DNS) ? "DNS servers set" : "no DNS servers");
 	return true;
 }
 

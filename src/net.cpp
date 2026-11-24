@@ -81,6 +81,97 @@ static int ReceiveCallback(void* context, unsigned char* buffer, size_t length) 
 	return received;
 }
 
+// Skips a possibly compressed name in a DNS message, returns where it ends or 0
+static size_t SkipName(const unsigned char* p, size_t length, size_t at) {
+	while (at < length) {
+		unsigned char label = p[at];
+		if (label == 0)
+			return at + 1;
+		if ((label & 0xC0) == 0xC0)
+			return at + 2 <= length ? at + 2 : 0;
+		at += 1 + label;
+	}
+	return 0;
+}
+
+// Asks one DNS server for host's A record ourselves, for when the console's resolver has no working server
+static bool QueryDns(const std::string& host, IN_ADDR server, IN_ADDR& address) {
+	unsigned char query[300];
+	if (host.size() > 250)
+		return false;
+	unsigned char id[2];
+	RandomBytes(id, 2);
+	size_t at = 0;
+	query[at++] = id[0];
+	query[at++] = id[1];
+	query[at++] = 0x01;    // recursion desired
+	query[at++] = 0x00;
+	query[at++] = 0; query[at++] = 1;    // one question
+	for (int i = 0; i < 6; i++)
+		query[at++] = 0;
+	size_t start = 0;
+	while (start <= host.size()) {
+		size_t dot = host.find('.', start);
+		if (dot == std::string::npos)
+			dot = host.size();
+		size_t label = dot - start;
+		if (!label || label > 63)
+			return false;
+		query[at++] = (unsigned char)label;
+		memcpy(query + at, host.data() + start, label);
+		at += label;
+		start = dot + 1;
+	}
+	query[at++] = 0;
+	query[at++] = 0; query[at++] = 1;    // type A
+	query[at++] = 0; query[at++] = 1;    // class IN
+
+	SOCKET s = OpenSocket(SOCK_DGRAM, IPPROTO_UDP);
+	if (s == INVALID_SOCKET)
+		return false;
+	DWORD timeout = 1500;
+	setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+	sockaddr_in to;
+	memset(&to, 0, sizeof(to));
+	to.sin_family = AF_INET;
+	to.sin_port = htons(53);
+	to.sin_addr = server;
+	bool found = false;
+	for (int attempt = 0; attempt < 2 && !found; attempt++) {
+		if (sendto(s, (const char*)query, (int)at, 0, (sockaddr*)&to, sizeof(to)) == SOCKET_ERROR)
+			break;
+		unsigned char reply[1500];
+		int received = recv(s, (char*)reply, sizeof(reply), 0);
+		if (received < 12 || reply[0] != id[0] || reply[1] != id[1] || (reply[3] & 0x0F) != 0)
+			continue;
+		size_t length = (size_t)received;
+		unsigned int questions = (reply[4] << 8) | reply[5], answers = (reply[6] << 8) | reply[7];
+		size_t pos = 12;
+		for (unsigned int q = 0; q < questions && pos; q++) {
+			pos = SkipName(reply, length, pos);
+			pos = pos && pos + 4 <= length ? pos + 4 : 0;
+		}
+		// CNAME records come first, the A records of the name they point to after them
+		for (unsigned int a = 0; a < answers && pos && !found; a++) {
+			pos = SkipName(reply, length, pos);
+			if (!pos || pos + 10 > length)
+				break;
+			unsigned int type = (reply[pos] << 8) | reply[pos + 1], cls = (reply[pos + 2] << 8) | reply[pos + 3];
+			size_t dataLength = (reply[pos + 8] << 8) | reply[pos + 9];
+			pos += 10;
+			if (pos + dataLength > length)
+				break;
+			if (type == 1 && cls == 1 && dataLength == 4) {
+				memcpy(&address.s_addr, reply + pos, 4);
+				found = true;
+			}
+			pos += dataLength;
+		}
+	}
+	closesocket(s);
+	return found;
+}
+
 bool NetResolve(const std::string& host, IN_ADDR& address, std::string& error) {
 	address.s_addr = inet_addr(host.c_str());
 	if (address.s_addr != INADDR_NONE)
@@ -88,21 +179,37 @@ bool NetResolve(const std::string& host, IN_ADDR& address, std::string& error) {
 	XNDNS* dns = nullptr;
 	HANDLE event = CreateEvent(NULL, FALSE, FALSE, NULL);
 	int result = XNetDnsLookup(host.c_str(), event, &dns);
-	if (result != 0 || !dns) {
-		CloseHandle(event);
-		error = "DNS lookup could not start";
-		return false;
+	int status = -1;
+	bool ok = false;
+	if (result == 0 && dns) {
+		for (int i = 0; i < 50 && dns->iStatus == WSAEINPROGRESS; i++)
+			WaitForSingleObject(event, 100);
+		status = dns->iStatus;
+		ok = dns->iStatus == 0 && dns->cina > 0;
+		if (ok)
+			address = dns->aina[0];
+		XNetDnsRelease(dns);
 	}
-	for (int i = 0; i < 100 && dns->iStatus == WSAEINPROGRESS; i++)
-		WaitForSingleObject(event, 100);
-	bool ok = dns->iStatus == 0 && dns->cina > 0;
-	if (ok)
-		address = dns->aina[0];
-	else
-		error = "DNS lookup failed for " + host;
-	XNetDnsRelease(dns);
 	CloseHandle(event);
-	return ok;
+	if (ok)
+		return true;
+	// The console's DNS settings may point at a server it can't reach (a manual DNS entry left over from another
+	// network): ask public resolvers directly instead
+	static bool logged = false;
+	if (!logged) {
+		logged = true;
+		Log("The console's DNS lookup for %s failed (start %d, status %d), asking public DNS servers", host.c_str(), result,
+			status);
+	}
+	static const char* servers[] = { "1.1.1.1", "8.8.8.8" };
+	for (int i = 0; i < 2; i++) {
+		IN_ADDR server;
+		server.s_addr = inet_addr(servers[i]);
+		if (QueryDns(host, server, address))
+			return true;
+	}
+	error = "DNS lookup failed for " + host;
+	return false;
 }
 
 static const char* AddressText(IN_ADDR address) {

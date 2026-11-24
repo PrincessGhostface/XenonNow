@@ -317,6 +317,8 @@ void HandleSack(Sctp* s, const unsigned char* value, size_t length) {
 		DWORD waited = now - s->unacked.front().queued;
 		if (waited > s->stats.slowestAckMs)
 			s->stats.slowestAckMs = waited;
+		s->stats.ackMsTotal += waited;
+		s->stats.acks++;
 		s->unacked.pop_front();
 	}
 	uint32_t highestAcked = cumulative;
@@ -514,7 +516,7 @@ void SctpPoll(Sctp* s) {
 
 SctpStats SctpTakeStats(Sctp* s) {
 	SctpStats copy = s->stats;
-	s->stats.slowestAckMs = 0;    // a peak per call
+	s->stats.slowestAckMs = s->stats.ackMsTotal = s->stats.acks = 0;    // per call
 	return copy;
 }
 

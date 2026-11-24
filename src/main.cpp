@@ -1,11 +1,21 @@
 #include "platform.h"
 #include "ui.h"
 #include "gfn.h"
+#include "video.h"
 #include <string.h>
 
 static volatile bool workerDone = false;
 
 static DWORD WINAPI Worker(LPVOID) {
+	std::string flag;
+	if (ReadFileString("game:\\bench.txt", flag)) {
+		UiSetStatus("Benchmarking the decoder");
+		NetInit();    // the log reaches tools/loglisten.py over the network
+		VideoBenchmark();
+		UiSetStatus("Benchmark finished, press Back");
+		workerDone = true;
+		return 0;
+	}
 	GfnRun();
 	workerDone = true;
 	return 0;

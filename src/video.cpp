@@ -10,6 +10,7 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/log.h>
+#include <libavutil/crc.h>
 extern AVCodec ff_h264_decoder;
 // The Xbox port of pthreads-win32 has to be initialised once before FFmpeg starts its threads (its README.Xbox)
 int ptw32_processInitialize(void);
@@ -44,6 +45,7 @@ struct AccessUnit {
 std::vector<unsigned char> au;
 uint32_t auTimestamp;
 bool auBroken, auKey, fuActive, haveSeq, waitKeyframe, needKeyframe;
+int auSlices;    // slice NAL units in the picture being assembled
 uint16_t nextSeq;
 
 // Shared between the threads
@@ -69,6 +71,61 @@ unsigned int pictureNumber;
 AVCodecContext* context;
 AVFrame* picture;
 
+// Recorder: with game:\record.txt next to default.xex, the first access units from a keyframe on are kept in memory
+// as [length, 4 bytes big endian][Annex B data] and written to game:\record.avc once complete. The benchmark
+// decodes that file.
+const unsigned int RECORD_UNITS = 600;    // 20 seconds at 30 fps
+const char* const RECORD_PATH = "game:\\record.avc";
+bool recording;
+std::vector<unsigned char> recorded;
+unsigned int recordedUnits;
+
+void SaveRecording();
+
+void RecordAccessUnit() {
+	if (!recording || recordedUnits >= RECORD_UNITS || (!recordedUnits && !auKey))
+		return;
+	size_t length = au.size(), at = recorded.size();
+	recorded.resize(at + 4 + length);
+	recorded[at] = (unsigned char)(length >> 24);
+	recorded[at + 1] = (unsigned char)(length >> 16);
+	recorded[at + 2] = (unsigned char)(length >> 8);
+	recorded[at + 3] = (unsigned char)length;
+	memcpy(&recorded[at + 4], &au[0], length);
+	if (++recordedUnits == RECORD_UNITS)
+		SaveRecording();
+}
+
+struct Recording {
+	std::string data;
+	unsigned int units;
+};
+
+DWORD WINAPI WriteRecording(LPVOID parameter) {
+	Recording* r = (Recording*)parameter;
+	bool ok = WriteFileString(RECORD_PATH, r->data);
+	Log("Video: %s %u access units (%u KB) to %s", ok ? "recorded" : "failed to record", r->units,
+		(unsigned)(r->data.size() / 1024), RECORD_PATH);
+	delete r;
+	return 0;
+}
+
+// Written once there are enough access units (or when the stream stops), on a thread of its own: writing megabytes
+// to USB would stall the network thread
+void SaveRecording() {
+	if (recorded.empty())
+		return;
+	Recording* r = new Recording;
+	r->data.assign((const char*)&recorded[0], recorded.size());
+	r->units = recordedUnits;
+	std::vector<unsigned char>().swap(recorded);
+	recording = false;
+	HANDLE thread = CreateThread(nullptr, 64 * 1024, WriteRecording, r, CREATE_SUSPENDED, nullptr);
+	XSetThreadProcessor(thread, 3);
+	ResumeThread(thread);
+	CloseHandle(thread);
+}
+
 void AppendStartCode() {
 	static const unsigned char code[4] = { 0, 0, 0, 1 };
 	au.insert(au.end(), code, code + 4);
@@ -76,6 +133,8 @@ void AppendStartCode() {
 
 void NoteNal(unsigned char header) {
 	unsigned int type = header & 0x1F;
+	if (type == 1 || type == 5)
+		auSlices++;
 	if (type == 5 || type == 7)
 		auKey = true;
 }
@@ -83,8 +142,13 @@ void NoteNal(unsigned char header) {
 void FinishAccessUnit() {
 	if (au.empty())
 		return;
+	RecordAccessUnit();
 	EnterCriticalSection(&lock);
 	stats.accessUnits++;
+	if ((unsigned int)auSlices > stats.slicesMax)
+		stats.slicesMax = auSlices;
+	if (!stats.slicesMin || (auSlices && (unsigned int)auSlices < stats.slicesMin))
+		stats.slicesMin = auSlices;
 	DWORD now = Ms();
 	if (lastArrival && now - lastArrival > stats.arriveGapMs)
 		stats.arriveGapMs = now - lastArrival;
@@ -121,14 +185,16 @@ void FinishAccessUnit() {
 	LeaveCriticalSection(&lock);
 	au.clear();
 	auBroken = auKey = fuActive = false;
+	auSlices = 0;
 }
 
 void StorePicture(DWORD arrived) {
 	int w = context->width, h = context->height;
 	if (!colourLogged) {
 		colourLogged = true;
-		Log("Video: colour range %d (2 = full), matrix %d, primaries %d, transfer %d", (int)context->color_range,
-			(int)context->colorspace, (int)context->color_primaries, (int)context->color_trc);
+		Log("Video: colour range %d (2 = full), matrix %d, primaries %d, transfer %d, %d pictures held back for reordering",
+			(int)context->color_range, (int)context->colorspace, (int)context->color_primaries, (int)context->color_trc,
+			context->has_b_frames);
 		fullRange = context->color_range == AVCOL_RANGE_JPEG || context->pix_fmt == AV_PIX_FMT_YUVJ420P;
 		bt601 = context->colorspace == AVCOL_SPC_SMPTE170M || context->colorspace == AVCOL_SPC_BT470BG;
 	}
@@ -226,6 +292,15 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 	return 0;
 }
 
+}  // namespace
+
+extern "C" int ff_h264_never_reorder;
+// vmx/h264qpel_vmx.c: VMX128 motion compensation, on unless game:\novmx.txt exists
+extern "C" int ff_gfn_use_vmx;
+extern "C" int ff_h264qpel_vmx_selftest(void);
+
+namespace {
+
 void LogCallback(void*, int level, const char* format, va_list args) {
 	if (level > AV_LOG_ERROR)
 		return;
@@ -240,17 +315,158 @@ void LogCallback(void*, int level, const char* format, va_list args) {
 
 }  // namespace
 
-bool VideoStart(std::string& error, bool deblocking) {
+namespace {
+
+void InitializeOnce() {
 	static bool once = false;
-	if (!once) {
-		once = true;
-		ptw32_processInitialize();
-		av_log_set_callback(LogCallback);
-		avcodec_register(&ff_h264_decoder);
-		InitializeCriticalSection(&lock);
-		wakeDecoder = CreateEvent(NULL, FALSE, FALSE, NULL);
-		opened = CreateEvent(NULL, FALSE, FALSE, NULL);
+	if (once)
+		return;
+	once = true;
+	ptw32_processInitialize();
+	av_log_set_callback(LogCallback);
+	ff_h264_never_reorder = 1;
+	avcodec_register(&ff_h264_decoder);
+	InitializeCriticalSection(&lock);
+	wakeDecoder = CreateEvent(NULL, FALSE, FALSE, NULL);
+	opened = CreateEvent(NULL, FALSE, FALSE, NULL);
+}
+
+// Same decoder settings as a stream with deblocking on
+AVCodecContext* OpenBenchDecoder(int threads) {
+	AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+	AVCodecContext* c = codec ? avcodec_alloc_context3(codec) : nullptr;
+	if (!c)
+		return nullptr;
+	c->thread_count = threads;
+	c->thread_type = threads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
+	c->flags2 |= CODEC_FLAG2_FAST;
+	if (avcodec_open2(c, codec, nullptr) < 0)
+		return nullptr;
+	return c;
+}
+
+struct BenchPass {
+	const std::vector<std::string>* units;
+	int threads;
+	unsigned int pictures, ms, decodeMsMax;
+	uint32_t checksum;
+	bool ok;
+};
+
+// Adds a decoded picture's planes to a running CRC, so different builds can be compared picture for picture
+uint32_t ChecksumPicture(uint32_t crc, const AVFrame* f, int w, int h) {
+	const AVCRC* table = av_crc_get_table(AV_CRC_32_IEEE_LE);
+	for (int plane = 0; plane < 3; plane++) {
+		int pw = plane ? (w + 1) / 2 : w, ph = plane ? (h + 1) / 2 : h;
+		for (int y = 0; y < ph; y++)
+			crc = av_crc(table, crc, f->data[plane] + y * f->linesize[plane], pw);
 	}
+	return crc;
+}
+
+DWORD WINAPI RunBenchPass(LPVOID parameter) {
+	BenchPass* pass = (BenchPass*)parameter;
+	AVCodecContext* c = OpenBenchDecoder(pass->threads);
+	AVFrame* f = avcodec_alloc_frame();
+	pass->ok = c && f;
+	if (!pass->ok)
+		return 0;
+	std::vector<unsigned char> data;
+	DWORD start = Ms();
+	size_t count = pass->units->size();
+	// The empty packets at the end drain the frame threads
+	for (size_t i = 0; i < count + (size_t)pass->threads; i++) {
+		AVPacket packet;
+		av_init_packet(&packet);
+		if (i < count) {
+			const std::string& unit = (*pass->units)[i];
+			data.assign(unit.begin(), unit.end());
+			data.resize(unit.size() + FF_INPUT_BUFFER_PADDING_SIZE, 0);
+			packet.data = &data[0];
+			packet.size = (int)unit.size();
+		} else {
+			packet.data = nullptr;
+			packet.size = 0;
+		}
+		int got = 0;
+		DWORD before = Ms();
+		int result = avcodec_decode_video2(c, f, &got, &packet);
+		DWORD took = Ms() - before;
+		if (took > pass->decodeMsMax)
+			pass->decodeMsMax = took;
+		if (result >= 0 && got) {
+			pass->pictures++;
+			pass->checksum = ChecksumPicture(pass->checksum, f, c->width, c->height);
+		}
+	}
+	pass->ms = Ms() - start;
+	// The context is left open: the pthreads port can hang closing frame threads (see VideoStop)
+	return 0;
+}
+
+}  // namespace
+
+void VideoBenchmark() {
+	InitializeOnce();
+	std::string file;
+	if (!ReadFileString(RECORD_PATH, file) || file.size() < 8) {
+		Log("Bench: no %s, record one first (record.txt next to default.xex, then play)", RECORD_PATH);
+		return;
+	}
+	std::vector<std::string> units;
+	size_t at = 0;
+	while (at + 4 <= file.size()) {
+		const unsigned char* p = (const unsigned char*)file.data() + at;
+		size_t length = ((size_t)p[0] << 24) | ((size_t)p[1] << 16) | ((size_t)p[2] << 8) | p[3];
+		if (at + 4 + length > file.size())
+			break;
+		units.push_back(file.substr(at + 4, length));
+		at += 4 + length;
+	}
+	Log("Bench: %u access units, %u KB", (unsigned)units.size(), (unsigned)(file.size() / 1024));
+	std::string().swap(file);
+	int failures = ff_h264qpel_vmx_selftest();
+	Log("Bench: VMX motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
+	// Plain C and VMX on one thread (the third core, as decodethreads.txt runs it), then VMX on two threads the way a
+	// stream runs them. The same checksum means the same pictures.
+	int threads[3] = { 1, 1, 2 };
+	int vmx[3] = { 0, 1, 1 };
+	int saved = ff_gfn_use_vmx;
+	for (int i = 0; i < 3; i++) {
+		BenchPass pass;
+		memset(&pass, 0, sizeof(pass));
+		pass.units = &units;
+		pass.threads = threads[i];
+		ff_gfn_use_vmx = vmx[i];
+		Log("Bench: %s", vmx[i] ? "VMX" : "plain C");
+		HANDLE thread = CreateThread(nullptr, 256 * 1024, RunBenchPass, &pass, CREATE_SUSPENDED, nullptr);
+		XSetThreadProcessor(thread, threads[i] > 1 ? 1 : 4);
+		ResumeThread(thread);
+		WaitForSingleObject(thread, INFINITE);
+		CloseHandle(thread);
+		if (!pass.ok) {
+			Log("Bench: opening the decoder failed");
+			return;
+		}
+		Log("Bench: %d thread%s: %u pictures in %u ms, %u.%u ms each (%u fps), slowest call %u ms, checksum %08x",
+			pass.threads, pass.threads > 1 ? "s" : "", pass.pictures, pass.ms,
+			pass.pictures ? pass.ms / pass.pictures : 0, pass.pictures ? (pass.ms * 10 / pass.pictures) % 10 : 0,
+			pass.ms ? pass.pictures * 1000 / pass.ms : 0, pass.decodeMsMax, pass.checksum);
+	}
+	ff_gfn_use_vmx = saved;
+}
+
+bool VideoStart(std::string& error, bool deblocking) {
+	InitializeOnce();
+	std::string flag;
+	ff_gfn_use_vmx = !ReadFileString("game:\\novmx.txt", flag);
+	if (!ff_gfn_use_vmx)
+		Log("Video: VMX off (novmx.txt)");
+	recording = ReadFileString("game:\\record.txt", flag);
+	recorded.clear();
+	recordedUnits = 0;
+	if (recording)
+		Log("Video: recording the first %u access units", RECORD_UNITS);
 	AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
 	context = codec ? avcodec_alloc_context3(codec) : nullptr;
 	picture = avcodec_alloc_frame();
@@ -421,6 +637,7 @@ void VideoUnlockFrame() {
 }
 
 void VideoStop() {
+	SaveRecording();
 	if (!decoderThread)
 		return;
 	stopping = true;

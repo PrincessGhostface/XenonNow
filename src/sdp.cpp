@@ -193,9 +193,11 @@ std::string BuildAnswer(const Offer& offer, const Answer& answer) {
 }
 
 std::string BuildNvstSdp(const Offer& offer, const Answer& a) {
+	// The server's bandwidth estimate may go down to a quarter of the ceiling, so a weak link (the console's Wi-Fi)
+	// gets a blurrier picture instead of lost packets and stutter
 	int minKbps = a.maxKbps * 25 / 100;
-	if (minKbps < 4000)
-		minKbps = 4000;
+	if (minKbps < 1000)
+		minKbps = 1000;
 	if (minKbps > a.maxKbps)
 		minKbps = a.maxKbps;
 	int initialKbps = a.maxKbps * 75 / 100;

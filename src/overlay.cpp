@@ -4,20 +4,24 @@
 
 namespace {
 
-// Keyboard: characters in the first four rows (lowercase or unshifted), special keys in the last row and at the end of
-// the fourth
+// Keyboard: characters in the first four rows (lowercase or unshifted), special keys in the last two rows and at the end
+// of the fourth
 const char* const CHARACTERS[4] = { "1234567890-=", "qwertyuiop[]", "asdfghjkl;'\\", "zxcvbnm,./`" };
 const char* const SHIFTED[4] = { "!@#$%^&*()_+", "QWERTYUIOP{}", "ASDFGHJKL:\"|", "ZXCVBNM<>?~" };
 
-enum Special { NONE, BACKSPACE, SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE };
-const Special LAST_ROW[KEYBOARD_COLUMNS] = { SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE };
+enum Special { NONE, BACKSPACE, SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE, INSERT, END,
+	PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F9, F11, F12 };
+const Special SPECIAL_ROW[KEYBOARD_COLUMNS] = { SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE };
+const Special EXTRA_ROW[KEYBOARD_COLUMNS] = { INSERT, END, PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F9, F11, F12 };
 const char* const SPECIAL_LABELS[] = { "", "Bks", "Shf", "Spc", "Ent", "Tab", "Esc", "<", "^", "v", ">", "Del", "Hom",
-	"Cls" };
+	"Cls", "Ins", "End", "PgU", "PgD", "F1", "F2", "F3", "F4", "F5", "F9", "F11", "F12" };
 // Windows virtual key and set 1 scancode of each special key (as OpenNOW-vita sends them)
 const KeyStroke SPECIAL_KEYS[] = {
 	{ 0, 0, 0 }, { 0x08, 0x0E, 0 }, { 0, 0, 0 }, { 0x20, 0x39, 0 }, { 0x0D, 0x1C, 0 }, { 0x09, 0x0F, 0 },
 	{ 0x1B, 0x01, 0 }, { 0x25, 0x4B, 0 }, { 0x26, 0x48, 0 }, { 0x28, 0x50, 0 }, { 0x27, 0x4D, 0 }, { 0x2E, 0x53, 0 },
-	{ 0x24, 0x47, 0 }, { 0, 0, 0 },
+	{ 0x24, 0x47, 0 }, { 0, 0, 0 }, { 0x2D, 0x52, 0 }, { 0x23, 0x4F, 0 }, { 0x21, 0x49, 0 }, { 0x22, 0x51, 0 },
+	{ 0x70, 0x3B, 0 }, { 0x71, 0x3C, 0 }, { 0x72, 0x3D, 0 }, { 0x73, 0x3E, 0 }, { 0x74, 0x3F, 0 }, { 0x78, 0x43, 0 },
+	{ 0x7A, 0x57, 0 }, { 0x7B, 0x58, 0 },
 };
 
 // Stick handling: below the dead zone is nothing; the cursor speed grows with the square of the deflection
@@ -41,8 +45,10 @@ bool mouseDown[4];
 WORD arrowsDown;        // d-pad arrows held as keys in cursor mode
 
 Special SpecialAt(int row, int column) {
-	if (row == KEYBOARD_ROWS - 1)
-		return LAST_ROW[column];
+	if (row == KEYBOARD_SPECIAL_ROW)
+		return SPECIAL_ROW[column];
+	if (row == KEYBOARD_SPECIAL_ROW + 1)
+		return EXTRA_ROW[column];
 	if (row == 3 && column == KEYBOARD_COLUMNS - 1)
 		return BACKSPACE;
 	return NONE;

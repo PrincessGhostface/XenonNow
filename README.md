@@ -44,10 +44,23 @@ builds over the network on consoles running xbdm.
 - Game list: LB/RB switch between your library and all games, A plays, Y opens settings (resolution, deblocking,
   bitrate, sign out; saved as `settings.txt`), Back quits.
 - In a game, Back + Start opens a menu: gamepad cursor (left stick moves the mouse, A/B/X click, d-pad arrow keys,
-  Y keyboard), on-screen keyboard (A types, X backspace, Y space, LB shift, RB enter, B closes), exit game, back to
+  Y keyboard), on-screen keyboard (A types, X backspace, Y space, LB shift, RB enter, B closes; its last rows have
+  arrows, Home, End, Insert, Delete, Page Up/Down and F keys), exit game, back to
   game. Holding Back + Start for 3 seconds force-quits. After a game the app restarts into the list.
-- `decodethreads.txt` containing `1` next to `default.xex` decodes on one thread instead of two; on a stock console
-  that's too slow for 30 fps.
+- On the console's Wi-Fi, a lower max bitrate (down to 1 Mbps) keeps the picture smoother; the server may also lower
+  it to a quarter of the max when the connection struggles.
+- Optional files next to `default.xex`: `decodethreads.txt` containing `1` decodes on one thread instead of two (too
+  slow for 30 fps on a stock console), `novmx.txt` turns off the VMX decoder code, `record.txt` saves the first 20
+  seconds of the next stream as `record.avc`, and `bench.txt` skips signing in and benchmarks the decoder on that
+  recording (plain C against VMX, with a checksum of every picture).
+
+## Decoder speed-ups
+
+- `tools/xbmc360-h264-never-reorder.patch` hands each picture out as soon as it's decoded: the stream has no
+  B-frames, and FFmpeg otherwise holds pictures back a frame or more.
+- `vmx/` holds VMX128 versions of the decoder's hot spots, bit for bit the same as FFmpeg's C, hooked in by
+  `tools/xbmc360-h264-vmx.patch`. VMX128 has no integer multiplies, so the filters use shifts and adds. So far: luma
+  quarter-pixel motion compensation for 16 and 8 pixel wide blocks.
 
 ## Third-party code
 

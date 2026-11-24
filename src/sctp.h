@@ -25,6 +25,7 @@ bool SctpEstablished(Sctp* sctp);
 struct SctpStats {
 	unsigned int retransmits, fastRetransmits;  // messages resent after the timer, or after SACKs reported them missing
 	unsigned int slowestAckMs;                  // longest from sending to acknowledgement since the last call
+	unsigned int ackMsTotal, acks;              // for the average, since the last call
 };
 SctpStats SctpTakeStats(Sctp* sctp);
 

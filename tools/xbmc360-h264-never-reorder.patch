@@ -1,0 +1,52 @@
+diff --git a/libraries/ffmpeg/libavcodec/h264.c b/libraries/ffmpeg/libavcodec/h264.c
+index dcbe697..a781fd8 100644
+--- a/libraries/ffmpeg/libavcodec/h264.c
++++ b/libraries/ffmpeg/libavcodec/h264.c
+@@ -50,6 +50,11 @@
+ // #undef NDEBUG
+ #include <assert.h>
+ 
++/* gfn360: nonzero hands out every picture as soon as it is decoded. Low latency streams have no B-frames, but
++ * without a bitstream restriction in the SPS the decoder holds pictures back to sort them, a frame or more of
++ * delay. CODEC_FLAG_LOW_DELAY would do the same but also turns off frame threading. */
++int ff_h264_never_reorder = 0;
++
+ const uint16_t ff_h264_mb_sizes[4] = { 256, 384, 512, 768 };
+ 
+ static const uint8_t rem6[QP_MAX_NUM + 1] = {
+@@ -1455,7 +1460,7 @@ av_cold int ff_h264_decode_init(AVCodecContext *avctx)
+         return -1;
+     }
+ 
+-    if (h->sps.bitstream_restriction_flag &&
++    if (h->sps.bitstream_restriction_flag && !ff_h264_never_reorder &&
+         h->avctx->has_b_frames < h->sps.num_reorder_frames) {
+         h->avctx->has_b_frames = h->sps.num_reorder_frames;
+         h->low_delay           = 0;
+@@ -1916,7 +1921,7 @@ static void decode_postinit(H264Context *h, int setup_finished)
+ 
+     /* Sort B-frames into display order */
+ 
+-    if (h->sps.bitstream_restriction_flag &&
++    if (h->sps.bitstream_restriction_flag && !ff_h264_never_reorder &&
+         h->avctx->has_b_frames < h->sps.num_reorder_frames) {
+         h->avctx->has_b_frames = h->sps.num_reorder_frames;
+         h->low_delay           = 0;
+@@ -1947,7 +1952,7 @@ static void decode_postinit(H264Context *h, int setup_finished)
+             h->last_pocs[i] = INT_MIN;
+         h->last_pocs[0] = cur->poc;
+         cur->mmco_reset = 1;
+-    } else if(h->avctx->has_b_frames < out_of_order && !h->sps.bitstream_restriction_flag){
++    } else if(h->avctx->has_b_frames < out_of_order && !h->sps.bitstream_restriction_flag && !ff_h264_never_reorder){
+         av_log(h->avctx, AV_LOG_VERBOSE, "Increasing reorder buffer to %d\n", out_of_order);
+         h->avctx->has_b_frames = out_of_order;
+         h->low_delay = 0;
+@@ -2864,7 +2869,7 @@ int ff_h264_get_profile(SPS *sps)
+ 
+ static int h264_set_parameter_from_sps(H264Context *h)
+ {
+-    if (h->flags & CODEC_FLAG_LOW_DELAY ||
++    if (h->flags & CODEC_FLAG_LOW_DELAY || ff_h264_never_reorder ||
+         (h->sps.bitstream_restriction_flag &&
+          !h->sps.num_reorder_frames)) {
+         if (h->avctx->has_b_frames > 1 || h->delayed_pic[0])

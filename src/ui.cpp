@@ -197,7 +197,7 @@ void DrawSettings() {
 	const char* notes[SETTINGS_ROWS] = {
 		settings.hd ? "Sharper, but the console decodes it slower" : "Smoother: 43% fewer pixels to decode",
 		settings.deblocking ? "Smooths block edges, costs decode time" : "Faster decoding, blocky picture",
-		"Lower helps on a slow or busy connection",
+		"Lower helps on Wi-Fi or a busy connection: blurrier, but smoother",
 		"Forget this console's GeForce NOW login",
 	};
 	_snprintf(values[0], 64, "< %s >", settings.hd ? "1280x720" : "960x544");
@@ -310,7 +310,7 @@ void DrawOverlay(const OverlayView& view) {
 				const char* label = OverlayKeyLabel(row, column, view.shift);
 				bool on = row == view.keyRow && column == view.keyColumn;
 				int x = left + column * cell, y = topY + row * rowHeight;
-				bool shiftKey = row == KEYBOARD_ROWS - 1 && column == 0 && view.shift;
+				bool shiftKey = row == KEYBOARD_SPECIAL_ROW && column == 0 && view.shift;
 				Fill(x + 1, y, cell - 2, rowHeight - 2, on ? ACCENT : shiftKey ? DIM : KEY_BG);
 				int scale = strlen(label) > 1 ? 1 : 2;
 				int textWidth = 6 * scale * (int)strlen(label);

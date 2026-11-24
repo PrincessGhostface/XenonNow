@@ -7,6 +7,9 @@
 // deblocking off skips H.264's deblocking filter: faster decoding, blocky picture
 bool VideoStart(std::string& error, bool deblocking);
 void VideoStop();
+// Decodes game:\record.avc (made with game:\record.txt during a stream) on one and two threads, logs the speed and a
+// checksum of the pictures
+void VideoBenchmark();
 
 // Network thread: one decrypted RTP payload of the video stream
 void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker);
@@ -25,6 +28,7 @@ struct VideoStats {
 	// arriving from the network, the slowest decode, and the deepest the decode queue got
 	unsigned int latencyMsTotal, latencyCount, latencyMsMax;
 	unsigned int arriveGapMs, windowDecodeMs, windowQueueMax;
+	unsigned int slicesMin, slicesMax;    // slices per picture
 	unsigned int renderMs;          // the renderer's slowest frame since the last VideoGetStats
 	int width, height;
 };

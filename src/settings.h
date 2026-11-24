@@ -5,6 +5,7 @@
 struct Settings {
 	bool hd;            // 1280x720 instead of 960x544
 	bool deblocking;    // H.264 deblocking filter: smoother picture, slower decoding
+	int fps;            // 30, or 60 (only in settings.txt: the console can't decode 60 fps yet)
 	int maxKbps;        // the most bandwidth the stream may use
 };
 

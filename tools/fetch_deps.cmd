@@ -33,6 +33,12 @@ if errorlevel 1 exit /b 1
 rem Places new pthreads on hardware threads 4 and 5, so FFmpeg's decoder threads run in parallel
 git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-pthreads-affinity.patch"
 if errorlevel 1 (echo Applying the pthreads patch failed & exit /b 1)
+rem Lets gfn360 hand out each H.264 picture as soon as it is decoded instead of holding it back for B-frames
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-never-reorder.patch"
+if errorlevel 1 (echo Applying the H.264 reorder patch failed & exit /b 1)
+rem Hooks gfn360's VMX128 motion compensation (vmx\*.c, built by tools\build_ffmpeg.py) into FFmpeg
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-vmx.patch"
+if errorlevel 1 (echo Applying the H.264 VMX patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg
 

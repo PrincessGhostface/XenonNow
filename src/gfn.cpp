@@ -621,8 +621,8 @@ void LogMediaStats(Media* media, DWORD since) {
 		v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue, v.damaged, v.decodeErrors,
 		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax, v.shown, v.notShown, v.showGapMs);
 	Log("Delay: arrival to screen %u ms avg %u max, longest wait for a picture from the network %u ms, slowest decode %u ms, "
-		"deepest queue %u, slowest screen refresh %u ms", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
-		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs);
+		"deepest queue %u, slowest screen refresh %u ms, %u-%u slices per picture", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
+		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs, v.slicesMin, v.slicesMax);
 	AudioStats a = AudioGetStats();
 	Log("Audio: %u packets, %u decoded, %u filled in, %u dropped, %u errors, %u underruns, most queued %u ms", a.packets,
 		a.decoded, a.concealed, a.dropped, a.errors, a.underruns, a.queuedMsMax);
@@ -640,6 +640,9 @@ struct InputPump {
 bool SendInputPacket(void* media, const std::string& packet) {
 	return MediaSendInput((Media*)media, packet);
 }
+
+// How often the stream loop reads the controller: this adds up to that much to the input lag
+const unsigned int INPUT_POLL_MS = 20;
 
 void PumpInput(Media* media, InputPump& pump) {
 	if (!MediaInputReady(media))
@@ -721,7 +724,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	answer.fingerprint = MediaFingerprint(media);
 	answer.width = streamWidth;
 	answer.height = streamHeight;
-	answer.fps = 30;
+	answer.fps = settings.fps;
 	answer.maxKbps = settings.maxKbps;
 	std::string answerSdp = BuildAnswer(offer, answer);
 	WriteFileString("game:\\answer.sdp", answerSdp);
@@ -752,7 +755,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	bool ok = true;
 	memset(&loopPeaks, 0, sizeof(loopPeaks));
 	while (!g_quitRequested && !sig.closed) {
-		if (!MediaPoll(media, 20)) {
+		if (!MediaPoll(media, INPUT_POLL_MS)) {
 			ok = false;
 			break;
 		}
@@ -791,9 +794,9 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			SctpStats sctp;
 			memset(&sctp, 0, sizeof(sctp));
 			MediaTakeSctpStats(media, sctp);
-			Log("Input: %s, %u controller updates sent, resent %u after the timer and %u early, slowest acknowledgement "
-				"%u ms", MediaInputReady(media) ? "ready" : "not ready", pump.sent, sctp.retransmits, sctp.fastRetransmits,
-				sctp.slowestAckMs);
+			Log("Input: %s, %u controller updates sent, resent %u after the timer and %u early, acknowledged in %u ms "
+				"avg %u max", MediaInputReady(media) ? "ready" : "not ready", pump.sent, sctp.retransmits,
+				sctp.fastRetransmits, sctp.acks ? sctp.ackMsTotal / sctp.acks : 0, sctp.slowestAckMs);
 			lastStats = Ms();
 		}
 		if (Ms() - outside > loopPeaks.outsideMs)
@@ -868,8 +871,8 @@ void GfnRun() {
 
 	std::string clientId = NewUuid();
 	ApplySettings();
-	Log("Creating a session for %s (app %s) at %dx%d, 30 fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
-		streamWidth, streamHeight, settings.maxKbps);
+	Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
+		streamWidth, streamHeight, settings.fps, settings.maxKbps);
 	char starting[160];
 	_snprintf(starting, sizeof(starting), "Starting %s", choice.title.c_str());
 	starting[sizeof(starting) - 1] = 0;
@@ -877,7 +880,7 @@ void GfnRun() {
 	HttpResponse response;
 	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
 	if (!HttpRequest("POST", std::string(CLOUDMATCH) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
-		SessionBody(appId, streamWidth, streamHeight, 30), "application/json", response, error)) {
+		SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
 		Log("Session request failed: %s", error.c_str());
 		return UiSetStatus("The session request failed, see the log. Press A for the game list.");
 	}
