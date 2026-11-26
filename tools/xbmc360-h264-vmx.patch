@@ -1,3 +1,45 @@
+diff --git a/libraries/ffmpeg/libavcodec/h264chroma.c b/libraries/ffmpeg/libavcodec/h264chroma.c
+index 8295f19..2b4f175 100644
+--- a/libraries/ffmpeg/libavcodec/h264chroma.c
++++ b/libraries/ffmpeg/libavcodec/h264chroma.c
+@@ -37,6 +37,8 @@
+     c->avg_h264_chroma_pixels_tab[2] = avg_h264_chroma_mc2_ ## depth ## _c; \
+     c->avg_h264_chroma_pixels_tab[3] = avg_h264_chroma_mc1_ ## depth ## _c; \
+ 
++void ff_h264chroma_init_vmx(H264ChromaContext *c, int bit_depth);
++
+ void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
+ {
+     if (bit_depth > 8 && bit_depth <= 16) {
+@@ -53,4 +55,7 @@ void ff_h264chroma_init(H264ChromaContext *c, int bit_depth)
+         ff_h264chroma_init_sh4(c, bit_depth);
+     if (ARCH_X86)
+         ff_h264chroma_init_x86(c, bit_depth);
++#ifdef _XBOX
++    ff_h264chroma_init_vmx(c, bit_depth);    /* gfn360's vmx/h264chroma_vmx.c */
++#endif
+ }
+diff --git a/libraries/ffmpeg/libavcodec/h264dsp.c b/libraries/ffmpeg/libavcodec/h264dsp.c
+index da9e417..6b6f9f5 100644
+--- a/libraries/ffmpeg/libavcodec/h264dsp.c
++++ b/libraries/ffmpeg/libavcodec/h264dsp.c
+@@ -60,6 +60,8 @@
+ #include "h264addpx_template.c"
+ #undef BIT_DEPTH
+ 
++void ff_h264dsp_init_vmx(H264DSPContext *c, const int bit_depth, const int chroma_format_idc);
++
+ void ff_h264dsp_init(H264DSPContext *c, const int bit_depth, const int chroma_format_idc)
+ {
+ #undef FUNC
+@@ -150,4 +152,7 @@ void ff_h264dsp_init(H264DSPContext *c, const int bit_depth, const int chroma_fo
+     if (ARCH_ARM) ff_h264dsp_init_arm(c, bit_depth, chroma_format_idc);
+     if (HAVE_ALTIVEC) ff_h264dsp_init_ppc(c, bit_depth, chroma_format_idc);
+     if (ARCH_X86) ff_h264dsp_init_x86(c, bit_depth, chroma_format_idc);
++#ifdef _XBOX
++    ff_h264dsp_init_vmx(c, bit_depth, chroma_format_idc);    /* gfn360's vmx/h264deblock_vmx.c */
++#endif
+ }
 diff --git a/libraries/ffmpeg/libavcodec/h264qpel.c b/libraries/ffmpeg/libavcodec/h264qpel.c
 index f46da8f..1a97ecc 100644
 --- a/libraries/ffmpeg/libavcodec/h264qpel.c
@@ -17,5 +59,26 @@ index f46da8f..1a97ecc 100644
          ff_h264qpel_init_x86(c, bit_depth);
 +#ifdef _XBOX
 +    ff_h264qpel_init_vmx(c, bit_depth);    /* gfn360's vmx/h264qpel_vmx.c */
++#endif
+ }
+diff --git a/libraries/ffmpeg/libavcodec/videodsp.c b/libraries/ffmpeg/libavcodec/videodsp.c
+index f91bac3..52eddc4 100644
+--- a/libraries/ffmpeg/libavcodec/videodsp.c
++++ b/libraries/ffmpeg/libavcodec/videodsp.c
+@@ -34,6 +34,8 @@ static void just_return(uint8_t *buf, ptrdiff_t stride, int h)
+ {
+ }
+ 
++void ff_videodsp_init_vmx(VideoDSPContext *ctx, int bpc);
++
+ void ff_videodsp_init(VideoDSPContext *ctx, int bpc)
+ {
+     ctx->prefetch = just_return;
+@@ -49,4 +51,7 @@ void ff_videodsp_init(VideoDSPContext *ctx, int bpc)
+         ff_videodsp_init_ppc(ctx, bpc);
+     if (ARCH_X86)
+         ff_videodsp_init_x86(ctx, bpc);
++#ifdef _XBOX
++    ff_videodsp_init_vmx(ctx, bpc);    /* gfn360's vmx/videodsp_vmx.c */
 +#endif
  }

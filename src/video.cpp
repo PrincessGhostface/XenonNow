@@ -298,6 +298,8 @@ extern "C" int ff_h264_never_reorder;
 // vmx/h264qpel_vmx.c: VMX128 motion compensation, on unless game:\novmx.txt exists
 extern "C" int ff_gfn_use_vmx;
 extern "C" int ff_h264qpel_vmx_selftest(void);
+extern "C" int ff_h264chroma_vmx_selftest(void);
+extern "C" int ff_h264deblock_vmx_selftest(void);
 
 namespace {
 
@@ -348,6 +350,7 @@ AVCodecContext* OpenBenchDecoder(int threads) {
 struct BenchPass {
 	const std::vector<std::string>* units;
 	int threads;
+	bool deblock;
 	unsigned int pictures, ms, decodeMsMax;
 	uint32_t checksum;
 	bool ok;
@@ -367,12 +370,13 @@ uint32_t ChecksumPicture(uint32_t crc, const AVFrame* f, int w, int h) {
 DWORD WINAPI RunBenchPass(LPVOID parameter) {
 	BenchPass* pass = (BenchPass*)parameter;
 	AVCodecContext* c = OpenBenchDecoder(pass->threads);
+	if (c && !pass->deblock)
+		c->skip_loop_filter = AVDISCARD_ALL;
 	AVFrame* f = avcodec_alloc_frame();
 	pass->ok = c && f;
 	if (!pass->ok)
 		return 0;
 	std::vector<unsigned char> data;
-	DWORD start = Ms();
 	size_t count = pass->units->size();
 	// The empty packets at the end drain the frame threads
 	for (size_t i = 0; i < count + (size_t)pass->threads; i++) {
@@ -392,6 +396,7 @@ DWORD WINAPI RunBenchPass(LPVOID parameter) {
 		DWORD before = Ms();
 		int result = avcodec_decode_video2(c, f, &got, &packet);
 		DWORD took = Ms() - before;
+		pass->ms += took;    // decoding only, not the checksum
 		if (took > pass->decodeMsMax)
 			pass->decodeMsMax = took;
 		if (result >= 0 && got) {
@@ -399,7 +404,6 @@ DWORD WINAPI RunBenchPass(LPVOID parameter) {
 			pass->checksum = ChecksumPicture(pass->checksum, f, c->width, c->height);
 		}
 	}
-	pass->ms = Ms() - start;
 	// The context is left open: the pthreads port can hang closing frame threads (see VideoStop)
 	return 0;
 }
@@ -426,19 +430,25 @@ void VideoBenchmark() {
 	Log("Bench: %u access units, %u KB", (unsigned)units.size(), (unsigned)(file.size() / 1024));
 	std::string().swap(file);
 	int failures = ff_h264qpel_vmx_selftest();
-	Log("Bench: VMX motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
-	// Plain C and VMX on one thread (the third core, as decodethreads.txt runs it), then VMX on two threads the way a
-	// stream runs them. The same checksum means the same pictures.
-	int threads[3] = { 1, 1, 2 };
-	int vmx[3] = { 0, 1, 1 };
+	Log("Bench: VMX luma motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
+	failures = ff_h264chroma_vmx_selftest();
+	Log("Bench: VMX chroma motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
+	failures = ff_h264deblock_vmx_selftest();
+	Log("Bench: VMX deblocking self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
+	// Plain C and VMX on one thread (the third core, as decodethreads.txt runs it), VMX without deblocking to show what
+	// the filter costs, then VMX on two threads the way a stream runs them. The same checksum means the same pictures.
+	int threads[4] = { 1, 1, 1, 2 };
+	int vmx[4] = { 0, 1, 1, 1 };
+	bool deblock[4] = { true, true, false, true };
 	int saved = ff_gfn_use_vmx;
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		BenchPass pass;
 		memset(&pass, 0, sizeof(pass));
 		pass.units = &units;
 		pass.threads = threads[i];
+		pass.deblock = deblock[i];
 		ff_gfn_use_vmx = vmx[i];
-		Log("Bench: %s", vmx[i] ? "VMX" : "plain C");
+		Log("Bench: %s%s", vmx[i] ? "VMX" : "plain C", deblock[i] ? "" : ", deblocking off");
 		HANDLE thread = CreateThread(nullptr, 256 * 1024, RunBenchPass, &pass, CREATE_SUSPENDED, nullptr);
 		XSetThreadProcessor(thread, threads[i] > 1 ? 1 : 4);
 		ResumeThread(thread);

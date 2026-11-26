@@ -60,7 +60,9 @@ builds over the network on consoles running xbdm.
   B-frames, and FFmpeg otherwise holds pictures back a frame or more.
 - `vmx/` holds VMX128 versions of the decoder's hot spots, bit for bit the same as FFmpeg's C, hooked in by
   `tools/xbmc360-h264-vmx.patch`. VMX128 has no integer multiplies, so the filters use shifts and adds. So far: luma
-  quarter-pixel motion compensation for 16 and 8 pixel wide blocks.
+  quarter-pixel and chroma eighth-pixel motion compensation, the deblocking filter, and memory prefetch for motion
+  compensation. On a 1.35 Mbps Fortnite recording at 960x544, one thread went from 19.0 to 16.8 ms per picture;
+  most of what's left is CABAC parsing and per-macroblock work in C. `bench.txt` runs the self-tests and timings.
 
 ## Third-party code
 
