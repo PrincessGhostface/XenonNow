@@ -5,6 +5,7 @@
 #include "overlay.h"
 #include "draw.h"
 #include "images.h"
+#include "qr.h"
 #include <xgraphics.h>
 #include <d3dx9.h>
 #include <math.h>
@@ -937,15 +938,43 @@ void DrawBrowse() {
 
 // ---- Sign-in and status ----
 
+// The sign-in link as a QR code on a white tile, made once per link
+void QrTile(const char* url, float x, float y, float side) {
+	static std::string encoded;
+	static std::vector<bool> dark;
+	static int size;
+	if (encoded != url) {
+		encoded = url;
+		if (!QrEncode(url, dark, size))
+			size = 0;
+	}
+	if (!size)
+		return;
+	Rect(x, y, side, side, 0xFFF2F4F2, 16);
+	// A quiet zone of three modules around the code
+	float module = floorf(side / (size + 6));
+	float left = x + (side - module * size) / 2, top = y + (side - module * size) / 2;
+	for (int row = 0; row < size; row++)
+		for (int column = 0; column < size; column++)
+			if (dark[row * size + column])
+				Rect(left + column * module - 0.5f, top + row * module - 0.5f, module + 1, module + 1, 0xFF0E0F10);
+}
+
 void DrawSignIn(const char* url, const char* userCode, const char* line) {
 	Background(560, -420);
 	Shape(Box(1300, 700, 700, 700, Alpha(0xFF1F8A6A, 0.2f), 350).Soft(300));
 	Logo((1920 - LogoWidth(true)) / 2, 150, true);
-	const float cx = 460, cw = 1000, cy = 320;
+	const float cx = 300, cw = 1320, cy = 320;
 	Shape(Box(cx, cy, cw, 560, SURFACE, 20).Outline(2, LINE));
+	QrTile(url, cx + cw - 64 - 320, cy + 110, 320);
+	TextCentered(cx + cw - 64 - 320, cy + 450, 320, BODY, "Or scan with your phone", MUTED);
 	Text(cx + 64, cy + 60, TITLE, "Sign in on your phone or PC", TEXT);
 	float end = Text(cx + 64, cy + 140, LABEL, "1   Go to", MUTED);
-	Text(end + 16, cy + 140, LABEL_BOLD, url, TEXT);
+	// The link without https:// and without the code (step 2 shows it), cut to stay clear of the QR code
+	std::string link = strncmp(url, "https://", 8) ? url : url + 8;
+	if (link.find('?') != std::string::npos)
+		link.erase(link.find('?'));
+	Text(end + 16, cy + 140, LABEL_BOLD, Fit(LABEL_BOLD, link, cx + cw - 64 - 320 - 40 - (end + 16)).c_str(), TEXT);
 	Text(cx + 64, cy + 196, LABEL, "2   Enter this code", MUTED);
 	float x = cx + 64;
 	for (const char* p = userCode; *p; p++) {
