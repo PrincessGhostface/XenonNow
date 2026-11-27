@@ -1,5 +1,5 @@
 @echo off
-rem Builds gfn360.xex with the Xbox 360 SDK's command line tools (same setup as hiddriver360's build.cmd).
+rem Builds XenonNow.xex with the Xbox 360 SDK's command line tools (same setup as hiddriver360's build.cmd).
 rem The Jul12 TechPreview compiler is used because it ships its own CRT headers and libraries.
 rem mbedTLS is built from the official 2.28.10 LTS release in deps\ (see tools\fetch_deps.cmd), compiled as C89.
 setlocal
@@ -33,26 +33,26 @@ lib /nologo /OUT:"%OUT%\mbedtls-2.28.10.lib" "%OUT%\mbedtls-2.28.10\*.obj"
 if errorlevel 1 goto :fail
 
 :app
-echo Building gfn360
-cl %CFLAGS% /TP /EHsc %MBEDDEFS% /I "%FFMPEG%" /I "%OPUS%\include" /Fo"%OUT%\obj\\" /Fd"%OUT%\obj\gfn360.pdb" "%SRC%\*.cpp"
+echo Building XenonNow
+cl %CFLAGS% /TP /EHsc %MBEDDEFS% /I "%FFMPEG%" /I "%OPUS%\include" /Fo"%OUT%\obj\\" /Fd"%OUT%\obj\XenonNow.pdb" "%SRC%\*.cpp"
 if errorlevel 1 goto :fail
 
 rem /XEX:NO stops link from running imagexex itself, it needs xex.xml for the InsecureSockets privilege
-link /nologo /XEX:NO /DEBUG /RELEASE /OPT:REF /OPT:ICF /OUT:"%OUT%\gfn360.exe" /PDB:"%OUT%\gfn360.pdb" ^
+link /nologo /XEX:NO /DEBUG /RELEASE /OPT:REF /OPT:ICF /OUT:"%OUT%\XenonNow.exe" /PDB:"%OUT%\XenonNow.pdb" ^
    "%OUT%\obj\*.obj" "%OUT%\mbedtls-2.28.10.lib" ^
    "%OUT%\ffmpeg\avcodec.lib" "%OUT%\ffmpeg\avutil.lib" "%OUT%\ffmpeg\pthreads.lib" "%OUT%\opus\opus.lib" ^
    xapilib.lib xboxkrnl.lib xnet.lib d3d9.lib d3dx9.lib xgraphics.lib xinput2.lib xaudio2.lib xmcore.lib
 if errorlevel 1 goto :fail
 
-imagexex /nologo /CONFIG:"%ROOT%xex.xml" /IN:"%OUT%\gfn360.exe" /OUT:"%OUT%\gfn360.xex"
+imagexex /nologo /CONFIG:"%ROOT%xex.xml" /IN:"%OUT%\XenonNow.exe" /OUT:"%OUT%\XenonNow.xex"
 if errorlevel 1 goto :fail
 
 rem imagexex encrypts with the devkit key, retail consoles need the retail key
-powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\xex-retail.ps1" "%OUT%\gfn360.xex"
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%tools\xex-retail.ps1" "%OUT%\XenonNow.xex"
 if errorlevel 1 goto :fail
 
 echo.
-echo Built %OUT%\gfn360.xex
+echo Built %OUT%\XenonNow.xex
 exit /b 0
 
 :fail

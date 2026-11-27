@@ -1,4 +1,4 @@
-# gfn360
+# XenonNow
 
 An unofficial GeForce NOW client for the Xbox 360 (BadUpdate / RGH, dashboard XEX). Work in progress: it signs in,
 lists your GeForce NOW library and the catalog, streams the game's video and sound, and sends your controller to the
@@ -35,7 +35,7 @@ python -I tools\build_opus.py
 build.cmd
 ```
 
-Output: `build\gfn360.xex`. Copy it to the console as `gfn360\default.xex` and launch it from the dashboard or
+Output: `build\XenonNow.xex`. Copy it to the console as `XenonNow\default.xex` and launch it from the dashboard or
 XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
 builds over the network on consoles running xbdm.
 

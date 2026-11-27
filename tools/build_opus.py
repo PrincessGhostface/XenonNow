@@ -1,7 +1,7 @@
 r"""Builds libopus 1.5.2 (deps\opus-1.5.2, see tools\fetch_deps.cmd) into build\opus\opus.lib with the Xbox 360 SDK.
 
 The file lists come from libopus's own celt_sources.mk, silk_sources.mk and opus_sources.mk (floating point build).
-gfn360 only calls the decoder, so the linker drops the encoder.
+XenonNow only calls the decoder, so the linker drops the encoder.
 
   python -I tools\build_opus.py
 """

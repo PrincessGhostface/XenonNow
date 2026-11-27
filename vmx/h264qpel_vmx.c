@@ -15,7 +15,7 @@
 #include "libavutil/log.h"
 #include "libavcodec/h264qpel.h"
 
-/* Nonzero makes ff_h264qpel_init install these functions; gfn360 clears it to compare against C */
+/* Nonzero makes ff_h264qpel_init install these functions; XenonNow clears it to compare against C */
 int ff_gfn_use_vmx = 1;
 
 typedef __vector4 vec;

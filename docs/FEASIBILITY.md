@@ -1,4 +1,4 @@
-# gfn360: GeForce NOW on the Xbox 360, feasibility study and plan
+# XenonNow: GeForce NOW on the Xbox 360, feasibility study and plan
 
 Status: research only, no code yet. Written 2026-11-22.
 

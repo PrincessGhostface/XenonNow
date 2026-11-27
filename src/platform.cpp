@@ -78,7 +78,7 @@ static DWORD WINAPI LogWriter(LPVOID) {
 void LogInit() {
 	InitializeCriticalSection(&logLock);
 	InitializeCriticalSection(&fileLock);
-	logFile = CreateFileA("game:\\gfn360.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	logFile = CreateFileA("game:\\XenonNow.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	fileWake = CreateEvent(NULL, FALSE, FALSE, NULL);
 	HANDLE writer = CreateThread(nullptr, 64 * 1024, LogWriter, nullptr, CREATE_SUSPENDED, nullptr);
 	XSetThreadProcessor(writer, 1);

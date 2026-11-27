@@ -2,7 +2,7 @@ r"""Builds XBMC-360's C89 FFmpeg 1.2 (deps\XBMC-360\libraries\ffmpeg, see tools\
 with the Xbox 360 SDK: build\ffmpeg\avcodec.lib, avutil.lib and pthreads.lib.
 
 The file lists, defines, forced includes and include folders come from XBMC-360's own Xbox projects (vcproj\*\*.vcxproj).
-gfn360 only registers the H.264 decoder, so the linker drops the other codecs.
+XenonNow only registers the H.264 decoder, so the linker drops the other codecs.
 
   python -I tools\build_ffmpeg.py
 """
@@ -61,7 +61,7 @@ def main():
             continue
         files = sources(project)
         if name == "avcodec":
-            # gfn360's own VMX128 versions of the hottest decoder functions (hooked in by xbmc360-h264-vmx.patch)
+            # XenonNow's own VMX128 versions of the hottest decoder functions (hooked in by xbmc360-h264-vmx.patch)
             files += sorted(glob.glob(os.path.join(ROOT, "vmx", "*.c")))
         # Same file names in different folders (libavcodec\ppc\...) get their own object folder
         groups = {}

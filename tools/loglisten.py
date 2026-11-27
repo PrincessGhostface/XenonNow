@@ -1,8 +1,8 @@
-r"""Prints gfn360's log lines, which the console broadcasts over UDP to port 47555, and appends them to a file.
+r"""Prints XenonNow's log lines, which the console broadcasts over UDP to port 47555, and appends them to a file.
 
   python tools\loglisten.py [build\console.log]
 
-Windows may ask to let Python through the firewall the first time. The console also writes game:\gfn360.log.
+Windows may ask to let Python through the firewall the first time. The console also writes game:\XenonNow.log.
 """
 import os
 import socket

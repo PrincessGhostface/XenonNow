@@ -26,7 +26,7 @@ void __cdecl main() {
 	HttpInit();
 	if (!UiInit()) {
 		Log("Direct3D setup failed");
-		LogFlush();    // the network is not up yet: game:\gfn360.log has the reason
+		LogFlush();    // the network is not up yet: game:\XenonNow.log has the reason
 		return;
 	}
 	HANDLE worker = CreateThread(nullptr, 256 * 1024, Worker, nullptr, 0, nullptr);

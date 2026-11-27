@@ -2,7 +2,7 @@
 #include <string>
 #include <vector>
 
-// What gfn360 needs from NVIDIA's offer. The server is ICE-lite and bundles every media line on one UDP port.
+// What XenonNow needs from NVIDIA's offer. The server is ICE-lite and bundles every media line on one UDP port.
 struct Offer {
 	std::string ufrag, pwd;
 	std::string fingerprint;            // "AA:BB:..." of the server's DTLS certificate, SHA-256

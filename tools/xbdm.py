@@ -1,10 +1,10 @@
 r"""Talks to the console's debug monitor (xbdm, TCP 730): list drives and folders, send or delete a file, launch an XEX.
 
   python -I tools\xbdm.py <console ip> drives
-  python -I tools\xbdm.py <console ip> dir usb0:\Apps\gfn360
-  python -I tools\xbdm.py <console ip> put build\gfn360.xex usb0:\Apps\gfn360\default.xex
-  python -I tools\xbdm.py <console ip> delete usb0:\Apps\gfn360\fastdecode.txt
-  python -I tools\xbdm.py <console ip> run usb0:\Apps\gfn360\default.xex
+  python -I tools\xbdm.py <console ip> dir usb0:\Apps\XenonNow
+  python -I tools\xbdm.py <console ip> put build\XenonNow.xex usb0:\Apps\XenonNow\default.xex
+  python -I tools\xbdm.py <console ip> delete usb0:\Apps\XenonNow\fastdecode.txt
+  python -I tools\xbdm.py <console ip> run usb0:\Apps\XenonNow\default.xex
 """
 import os
 import socket

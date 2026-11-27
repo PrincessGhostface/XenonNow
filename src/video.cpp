@@ -16,7 +16,7 @@ extern AVCodec ff_h264_decoder;
 int ptw32_processInitialize(void);
 
 // pthreads only needs these debug monitor calls for asynchronous cancellation, which FFmpeg never uses. Stubs keep
-// gfn360 from importing xbdm, so it runs on consoles without it.
+// XenonNow from importing xbdm, so it runs on consoles without it.
 HRESULT DmGetThreadContext(DWORD, PVOID) { return E_FAIL; }
 HRESULT DmSetThreadContext(DWORD, PVOID) { return E_FAIL; }
 }
@@ -666,7 +666,7 @@ void VideoStop() {
 	stopping = true;
 	SetEvent(wakeDecoder);
 	// FFmpeg's frame threads can block shutting down on the pthreads port, so this never waits for long and leaves the
-	// decoder itself alone: gfn360 exits right after a stream
+	// decoder itself alone: XenonNow exits right after a stream
 	if (WaitForSingleObject(decoderThread, 2000) != WAIT_OBJECT_0) {
 		Log("Video: the decoder didn't stop, leaving it");
 		return;

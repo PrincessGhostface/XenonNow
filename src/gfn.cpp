@@ -40,7 +40,7 @@ namespace {
 const char* LOGIN_CLIENT_ID = "q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U";
 const char* IDP_ID = "PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg";
 const char* SCOPE = "openid consent email tk_client age";
-const char* DISPLAY_NAME = "gfn360 (Xbox 360)";
+const char* DISPLAY_NAME = "XenonNow (Xbox 360)";
 const char* LOGIN_UA = "Mozilla/5.0 (X11; Linux x86_64; Steam Deck) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36";
 
 const char* CLIENT_VERSION = "2.0.89.154";
@@ -822,7 +822,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 }  // namespace
 
 void GfnRun() {
-	Log("gfn360: stream with controller input, Back+Start quits");
+	Log("XenonNow: stream with controller input, Back+Start quits");
 	UiSetStatus("Starting the network");
 	if (!NetInit())
 		return UiSetStatus("No network, check the cable and restart");

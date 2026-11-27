@@ -1064,8 +1064,8 @@ bool CreateCertificate(Media* m, std::string& error) {
 	serialBytes[0] &= 0x7F;
 	mbedtls_mpi_read_binary(&serial, serialBytes, sizeof(serialBytes));
 	unsigned char der[1024];
-	result = mbedtls_x509write_crt_set_subject_name(&writer, "CN=gfn360");
-	if (!result) result = mbedtls_x509write_crt_set_issuer_name(&writer, "CN=gfn360");
+	result = mbedtls_x509write_crt_set_subject_name(&writer, "CN=XenonNow");
+	if (!result) result = mbedtls_x509write_crt_set_issuer_name(&writer, "CN=XenonNow");
 	if (!result) result = mbedtls_x509write_crt_set_serial(&writer, &serial);
 	if (!result) result = mbedtls_x509write_crt_set_validity(&writer, "20250101000000", "20450101000000");
 	if (!result) result = mbedtls_x509write_crt_der(&writer, der, sizeof(der), mbedtls_ctr_drbg_random, rng);

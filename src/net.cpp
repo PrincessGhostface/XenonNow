@@ -41,7 +41,7 @@ void* TlsRandomContext() {
 bool TlsInit() {
 	mbedtls_entropy_init(&entropy);
 	mbedtls_ctr_drbg_init(&drbg);
-	static const char personalization[] = "gfn360";
+	static const char personalization[] = "XenonNow";
 	int result = mbedtls_ctr_drbg_seed(&drbg, mbedtls_entropy_func, &entropy, (const unsigned char*)personalization, sizeof(personalization));
 	if (result) {
 		Log("TLS random generator failed: %s", TlsError(result).c_str());

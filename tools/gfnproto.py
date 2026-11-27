@@ -1,4 +1,4 @@
-"""PC prototype of gfn360 milestone 1, standard library only: sign in, create a GeForce NOW session, wait through
+"""PC prototype of XenonNow milestone 1, standard library only: sign in, create a GeForce NOW session, wait through
 the queue, connect the NVST signalling WebSocket, report the SDP offer and end the session again.
 
 Protocol details follow OpenNOW-vita (MPL-2.0, src/gfn/*.rs), see docs/FEASIBILITY.md.
@@ -33,7 +33,7 @@ DEVICE_ID = os.path.join(SECRETS, "device_id.txt")
 LOGIN_CLIENT_ID = "q61ddeJrVt7O90Nl-P-N7I36yctih4Ml6FyXLrb6j-U"
 IDP_ID = "PDiAhv2kJTFeQ7WOPqiQ2tRZ7lGhR2X11dXvM4TZSxg"
 SCOPE = "openid consent email tk_client age"
-DISPLAY_NAME = "gfn360 (Xbox 360)"
+DISPLAY_NAME = "XenonNow (Xbox 360)"
 LOGIN_UA = "Mozilla/5.0 (X11; Linux x86_64; Steam Deck) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
 
 CLIENT_ID = "ec7e38d4-03af-4b58-b131-cfb0495903ab"

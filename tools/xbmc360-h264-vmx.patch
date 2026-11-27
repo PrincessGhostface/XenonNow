@@ -16,7 +16,7 @@ index 8295f19..2b4f175 100644
      if (ARCH_X86)
          ff_h264chroma_init_x86(c, bit_depth);
 +#ifdef _XBOX
-+    ff_h264chroma_init_vmx(c, bit_depth);    /* gfn360's vmx/h264chroma_vmx.c */
++    ff_h264chroma_init_vmx(c, bit_depth);    /* XenonNow's vmx/h264chroma_vmx.c */
 +#endif
  }
 diff --git a/libraries/ffmpeg/libavcodec/h264dsp.c b/libraries/ffmpeg/libavcodec/h264dsp.c
@@ -37,7 +37,7 @@ index da9e417..6b6f9f5 100644
      if (HAVE_ALTIVEC) ff_h264dsp_init_ppc(c, bit_depth, chroma_format_idc);
      if (ARCH_X86) ff_h264dsp_init_x86(c, bit_depth, chroma_format_idc);
 +#ifdef _XBOX
-+    ff_h264dsp_init_vmx(c, bit_depth, chroma_format_idc);    /* gfn360's vmx/h264deblock_vmx.c */
++    ff_h264dsp_init_vmx(c, bit_depth, chroma_format_idc);    /* XenonNow's vmx/h264deblock_vmx.c */
 +#endif
  }
 diff --git a/libraries/ffmpeg/libavcodec/h264qpel.c b/libraries/ffmpeg/libavcodec/h264qpel.c
@@ -58,7 +58,7 @@ index f46da8f..1a97ecc 100644
      if (ARCH_X86)
          ff_h264qpel_init_x86(c, bit_depth);
 +#ifdef _XBOX
-+    ff_h264qpel_init_vmx(c, bit_depth);    /* gfn360's vmx/h264qpel_vmx.c */
++    ff_h264qpel_init_vmx(c, bit_depth);    /* XenonNow's vmx/h264qpel_vmx.c */
 +#endif
  }
 diff --git a/libraries/ffmpeg/libavcodec/videodsp.c b/libraries/ffmpeg/libavcodec/videodsp.c
@@ -79,6 +79,6 @@ index f91bac3..52eddc4 100644
      if (ARCH_X86)
          ff_videodsp_init_x86(ctx, bpc);
 +#ifdef _XBOX
-+    ff_videodsp_init_vmx(ctx, bpc);    /* gfn360's vmx/videodsp_vmx.c */
++    ff_videodsp_init_vmx(ctx, bpc);    /* XenonNow's vmx/videodsp_vmx.c */
 +#endif
  }

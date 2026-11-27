@@ -1,4 +1,4 @@
-/* mbedTLS 2.28 configuration for gfn360 on the Xbox 360 SDK, applied on top of the default config.h */
+/* mbedTLS 2.28 configuration for XenonNow on the Xbox 360 SDK, applied on top of the default config.h */
 
 /* No BSD sockets, filesystem or clock for mbedTLS: net.cpp does the sockets and the console has no trustworthy
  * wall clock, so certificate dates aren't checked (the chain and host name still are). */

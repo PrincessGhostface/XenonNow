@@ -18,9 +18,9 @@ index 9e9388b..b9cde58 100644
  	}
  
 +#if defined (_XBOX)
-+      /* gfn360: a new thread would run on its creator's hardware thread. Spread them over hardware threads 4 and 5,
++      /* XenonNow: a new thread would run on its creator's hardware thread. Spread them over hardware threads 4 and 5,
 +       * the third core, then 3, the second core's spare one, so FFmpeg's decoder threads run in parallel and leave the
-+       * app's busy threads alone. gfn360 resets gfn_pthread_next before opening a decoder. */
++       * app's busy threads alone. XenonNow resets gfn_pthread_next before opening a decoder. */
 +      {
 +	static const DWORD processors[3] = { 4, 5, 3 };
 +	XSetThreadProcessor (threadH, processors[(InterlockedIncrement (&gfn_pthread_next) - 1) % 3]);

@@ -6,7 +6,7 @@ index dcbe697..a781fd8 100644
  // #undef NDEBUG
  #include <assert.h>
  
-+/* gfn360: nonzero hands out every picture as soon as it is decoded. Low latency streams have no B-frames, but
++/* XenonNow: nonzero hands out every picture as soon as it is decoded. Low latency streams have no B-frames, but
 + * without a bitstream restriction in the SPS the decoder holds pictures back to sort them, a frame or more of
 + * delay. CODEC_FLAG_LOW_DELAY would do the same but also turns off frame threading. */
 +int ff_h264_never_reorder = 0;
