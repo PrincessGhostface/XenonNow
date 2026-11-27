@@ -8,6 +8,8 @@
 // and settings menus
 bool UiInit();
 void UiFrame();
+// Developer option: saves the next frame to game:\screenshots\XenonNow-NNNN.png (does nothing in a release build)
+void UiScreenshot();
 
 // Thread safe, called from the worker
 void UiSetStatus(const char* status);

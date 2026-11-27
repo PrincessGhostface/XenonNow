@@ -1,8 +1,9 @@
 #pragma once
 #include <string>
 
-// 1 shows the developer rows on the settings screen (Record next game, Decoder benchmark). Set it to 0 for a release
-// build: the rows, the recording and the benchmark menu action all go away.
+// 1 shows the developer rows on the settings screen (Record next game, Decoder benchmark) and turns on the two-stick
+// screenshot shortcut. Set it to 0 for a release
+// build: the rows, the recording, the benchmark menu action and the screenshots all go away.
 #ifndef GFN_DEVELOPER_OPTIONS
 #define GFN_DEVELOPER_OPTIONS 1
 #endif

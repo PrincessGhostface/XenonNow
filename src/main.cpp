@@ -3,6 +3,7 @@
 #include "gfn.h"
 #include "video.h"
 #include "http.h"
+#include "settings.h"
 #include <string.h>
 
 static volatile bool workerDone = false;
@@ -34,9 +35,10 @@ void __cdecl main() {
 	XSetThreadProcessor(worker, 2);
 
 	DWORD comboSince = 0;
+	bool sticksHeld = false;
 	while (true) {
 		UiFrame();
-		bool back = false, a = false, havePad = false, comboHeld = false;
+		bool back = false, a = false, havePad = false, comboHeld = false, sticks = false;
 		XINPUT_GAMEPAD pad;
 		memset(&pad, 0, sizeof(pad));
 		for (DWORD i = 0; i < XUSER_MAX_COUNT; i++) {
@@ -57,7 +59,17 @@ void __cdecl main() {
 				back = true;
 			if (buttons & XINPUT_GAMEPAD_A)
 				a = true;
+#if GFN_DEVELOPER_OPTIONS
+			// Developer option: both sticks clicked together take a screenshot
+			if ((buttons & XINPUT_GAMEPAD_LEFT_THUMB) && (buttons & XINPUT_GAMEPAD_RIGHT_THUMB))
+				sticks = true;
+#endif
 		}
+#if GFN_DEVELOPER_OPTIONS
+		if (sticks && !sticksHeld)
+			UiScreenshot();
+		sticksHeld = sticks;
+#endif
 		if (!comboHeld || !g_streaming)
 			comboSince = 0;
 		else if (!comboSince)

@@ -1159,6 +1159,73 @@ void DrawCursorHint() {
 }
 
 // The start tip: how to open the menu, closing on its own
+#if GFN_DEVELOPER_OPTIONS
+// Developer option: both sticks clicked together save the next frame as a PNG in game:\screenshots on the USB drive
+volatile bool screenshotWanted;
+DWORD screenshotAt;
+char screenshotName[64];
+
+void SaveScreenshot() {
+	CreateDirectoryA("game:\\screenshots", NULL);
+	char path[96];
+	for (int i = 1; i < 10000; i++) {
+		sprintf(path, "game:\\screenshots\\XenonNow-%04d.png", i);
+		if (GetFileAttributesA(path) == (DWORD)-1)    // no such file yet
+			break;
+	}
+	device->BlockUntilIdle();
+	D3DTexture* front = nullptr;
+	DWORD start = Ms();
+	HRESULT hr = device->GetFrontBuffer(&front);
+	if (SUCCEEDED(hr)) {
+		// The front buffer is tiled and little-endian, which D3DX saves with its bytes swapped (red and green
+		// exchanged, blue lost), so it is copied into a plain linear texture first
+		D3DSURFACE_DESC desc;
+		front->GetLevelDesc(0, &desc);
+		D3DTexture* copy = nullptr;
+		hr = device->CreateTexture(desc.Width, desc.Height, 1, 0, D3DFMT_LIN_X8R8G8B8, 0, &copy, nullptr);
+		D3DLOCKED_RECT src, dst;
+		if (SUCCEEDED(hr) && SUCCEEDED(hr = front->LockRect(0, &src, nullptr, D3DLOCK_READONLY))) {
+			copy->LockRect(0, &dst, nullptr, 0);
+			bool tiled = XGIsTiledFormat(desc.Format) != 0;
+			UINT width = (desc.Width + 31) & ~31;
+			const DWORD* from = (const DWORD*)src.pBits;
+			for (UINT y = 0; y < desc.Height; y++) {
+				DWORD* row = (DWORD*)((BYTE*)dst.pBits + y * dst.Pitch);
+				for (UINT x = 0; x < desc.Width; x++) {
+					UINT at = tiled ? XGAddress2DTiledOffset(x, y, width, 4) : y * (src.Pitch / 4) + x;
+					row[x] = _byteswap_ulong(from[at]) | 0xFF000000;
+				}
+			}
+			copy->UnlockRect(0);
+			front->UnlockRect(0);
+			hr = D3DXSaveTextureToFileA(path, D3DXIFF_PNG, copy, NULL);
+		}
+		Log("Screenshot front buffer format 0x%08X%s", (unsigned)desc.Format, XGIsTiledFormat(desc.Format) ? " tiled" : "");
+		if (copy)
+			copy->Release();
+		front->Release();
+	}
+	Log("Screenshot %s: 0x%08X in %u ms", path, (unsigned)hr, (unsigned)(Ms() - start));
+	strcpy(screenshotName, SUCCEEDED(hr) ? strrchr(path, '\\') + 1 : "");
+	screenshotAt = Ms();
+}
+
+void DrawScreenshotToast() {
+	DWORD shown = Ms() - screenshotAt;
+	if (!screenshotAt || shown > 2000)
+		return;
+	float fade = shown > 1600 ? (2000 - shown) / 400.0f : 1;
+	SetOpacity(fade);
+	const char* text = screenshotName[0] ? screenshotName : "Screenshot failed";
+	float w = TextWidth(BODY, text) + 160, x = (1920 - w) / 2, y = 48;
+	Shape(Box(x, y, w, 56, Alpha(SURFACE, 0.94f), 28).Outline(2, screenshotName[0] ? ACCENT : LINE));
+	TextMiddle(x + 28, y + 28, 90, LABEL, screenshotName[0] ? "SAVED" : "", ACCENT);
+	TextMiddle(x + 118, y + 28, w - 146, BODY, text, TEXT);
+	SetOpacity(1);
+}
+#endif
+
 void DrawStartTip() {
 	DWORD shown = Ms() - videoSince;
 	float fade = shown < 300 ? shown / 300.0f : shown > TIP_MS - 400 ? (TIP_MS - shown) / 400.0f : 1;
@@ -1683,8 +1750,23 @@ void UiFrame() {
 				DrawStatus(statusCopy);
 		}
 	}
+#if GFN_DEVELOPER_OPTIONS
+	DrawScreenshotToast();
+#endif
 	Draw::End();
 	device->Present(nullptr, nullptr, nullptr, nullptr);
+#if GFN_DEVELOPER_OPTIONS
+	if (screenshotWanted) {
+		screenshotWanted = false;
+		SaveScreenshot();
+	}
+#endif
+}
+
+void UiScreenshot() {
+#if GFN_DEVELOPER_OPTIONS
+	screenshotWanted = true;
+#endif
 }
 
 void UiSetStatus(const char* text) {
