@@ -8,7 +8,13 @@ struct Game {
 	std::string title;        // ASCII for the console's font
 	std::string store;        // STEAM, EPIC, ...
 	std::string lastPlayed;   // ISO 8601, empty if this account never played it
+	std::string art;          // the game's tile picture on img.nvidiagrid.net, empty if it has none
+	std::string hero;         // a big wide picture for the game's page
+	std::string description;  // plain ASCII text, empty if the catalog has none
 };
+
+// The picture as a JPEG this many pixels wide: NVIDIA's image server scales and converts it
+std::string CatalogImageUrl(const std::string& art, int width);
 
 // The account's "VPC id" the catalog needs, from CloudMatch's serverInfo. jwt is the token sent as "GFNJWT <jwt>".
 std::string CatalogVpcId(const std::string& jwt);

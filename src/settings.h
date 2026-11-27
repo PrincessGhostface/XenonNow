@@ -1,12 +1,20 @@
 #pragma once
 #include <string>
 
+// 1 shows the developer rows on the settings screen (Record next game, Decoder benchmark). Set it to 0 for a release
+// build: the rows, the recording and the benchmark menu action all go away.
+#ifndef GFN_DEVELOPER_OPTIONS
+#define GFN_DEVELOPER_OPTIONS 1
+#endif
+
 // Stream settings, kept in game:\settings.txt as name=value lines
 struct Settings {
 	bool hd;            // 1280x720 instead of 960x544
 	bool deblocking;    // H.264 deblocking filter: smoother picture, slower decoding
-	int fps;            // 30, or 60 (only in settings.txt: the console can't decode 60 fps yet)
+	int fps;            // 30, or 60 (the console can't decode 60 fps fast enough yet)
 	int maxKbps;        // the most bandwidth the stream may use
+	int decodeThreads;  // FFmpeg decoder threads, 1-3: each one past the first adds a picture of delay but more speed
+	bool record;        // developer option: keep the first 20 s of the next game's video in game:\record.avc
 };
 
 // The saved settings, or the defaults for anything missing

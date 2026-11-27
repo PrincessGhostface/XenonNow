@@ -10,18 +10,20 @@ const char* const CHARACTERS[4] = { "1234567890-=", "qwertyuiop[]", "asdfghjkl;'
 const char* const SHIFTED[4] = { "!@#$%^&*()_+", "QWERTYUIOP{}", "ASDFGHJKL:\"|", "ZXCVBNM<>?~" };
 
 enum Special { NONE, BACKSPACE, SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE, INSERT, END,
-	PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F9, F11, F12 };
-const Special SPECIAL_ROW[KEYBOARD_COLUMNS] = { SHIFT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL, HOME, CLOSE };
-const Special EXTRA_ROW[KEYBOARD_COLUMNS] = { INSERT, END, PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F9, F11, F12 };
-const char* const SPECIAL_LABELS[] = { "", "Bks", "Shf", "Spc", "Ent", "Tab", "Esc", "<", "^", "v", ">", "Del", "Hom",
-	"Cls", "Ins", "End", "PgU", "PgD", "F1", "F2", "F3", "F4", "F5", "F9", "F11", "F12" };
+	PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F9, F11, F12, CTRL, ALT };
+const Special SPECIAL_ROW[KEYBOARD_COLUMNS] = { SHIFT, CTRL, ALT, SPACE, ENTER, TAB, ESCAPE, LEFT, UP, DOWN, RIGHT, DEL };
+const Special EXTRA_ROW[KEYBOARD_COLUMNS] = { HOME, END, INSERT, PAGE_UP, PAGE_DOWN, F1, F2, F3, F4, F5, F11, F12 };
+// UTF-8: the arrows are in the UI font. ui.cpp draws Backspace as an icon.
+const char* const SPECIAL_LABELS[] = { "", "Backspace", "Shift", "Space", "Enter", "Tab", "Esc", "â", "â",
+	"â", "â", "Del", "Home", "Close", "Ins", "End", "PgUp", "PgDn", "F1", "F2", "F3", "F4", "F5", "F9",
+	"F11", "F12", "Ctrl", "Alt" };
 // Windows virtual key and set 1 scancode of each special key (as OpenNOW-vita sends them)
 const KeyStroke SPECIAL_KEYS[] = {
 	{ 0, 0, 0 }, { 0x08, 0x0E, 0 }, { 0, 0, 0 }, { 0x20, 0x39, 0 }, { 0x0D, 0x1C, 0 }, { 0x09, 0x0F, 0 },
 	{ 0x1B, 0x01, 0 }, { 0x25, 0x4B, 0 }, { 0x26, 0x48, 0 }, { 0x28, 0x50, 0 }, { 0x27, 0x4D, 0 }, { 0x2E, 0x53, 0 },
 	{ 0x24, 0x47, 0 }, { 0, 0, 0 }, { 0x2D, 0x52, 0 }, { 0x23, 0x4F, 0 }, { 0x21, 0x49, 0 }, { 0x22, 0x51, 0 },
 	{ 0x70, 0x3B, 0 }, { 0x71, 0x3C, 0 }, { 0x72, 0x3D, 0 }, { 0x73, 0x3E, 0 }, { 0x74, 0x3F, 0 }, { 0x78, 0x43, 0 },
-	{ 0x7A, 0x57, 0 }, { 0x7B, 0x58, 0 },
+	{ 0x7A, 0x57, 0 }, { 0x7B, 0x58, 0 }, { 0x11, 0x1D, 0 }, { 0x12, 0x38, 0 },
 };
 
 // Stick handling: below the dead zone is nothing; the cursor speed grows with the square of the deflection
@@ -104,6 +106,14 @@ void TypeKey(const InputEncoder& encoder, InputSend send, void* context, Overlay
 		v.shift = !v.shift;
 		return;
 	}
+	if (special == CTRL) {
+		v.ctrl = !v.ctrl;
+		return;
+	}
+	if (special == ALT) {
+		v.alt = !v.alt;
+		return;
+	}
 	if (special == CLOSE) {
 		v.keyboard = false;
 		return;
@@ -117,7 +127,18 @@ void TypeKey(const InputEncoder& encoder, InputSend send, void* context, Overlay
 			return;
 		v.shift = false;    // like a phone keyboard, Shift is for one key
 	}
+	// Ctrl and Alt are for one key too: held down around it, and in its modifier bits
+	key.modifiers |= (v.ctrl ? KEY_CTRL : 0) | (v.alt ? KEY_ALT : 0);
+	if (v.ctrl)
+		Send(send, context, InputKey(encoder, SPECIAL_KEYS[CTRL], true));
+	if (v.alt)
+		Send(send, context, InputKey(encoder, SPECIAL_KEYS[ALT], true));
 	TapKey(encoder, send, context, key);
+	if (v.alt)
+		Send(send, context, InputKey(encoder, SPECIAL_KEYS[ALT], false));
+	if (v.ctrl)
+		Send(send, context, InputKey(encoder, SPECIAL_KEYS[CTRL], false));
+	v.ctrl = v.alt = false;
 }
 
 void MoveCursor(const XINPUT_GAMEPAD& pad, OverlayView& v, float seconds) {
@@ -160,7 +181,7 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 	lastMove = now;
 
 	WORD buttons = pad.wButtons;
-	bool menuNavigation = v.menu || v.keyboard;
+	bool menuNavigation = v.menu || v.keyboard || v.confirmExit;
 	if (menuNavigation) {
 		if (pad.sThumbLY > MENU_STICK)
 			buttons |= XINPUT_GAMEPAD_DPAD_UP;
@@ -184,31 +205,47 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 
 	const WORD combo = XINPUT_GAMEPAD_BACK | XINPUT_GAMEPAD_START;
 	bool comboPressed = (buttons & combo) == combo && (pressed & combo);
-	bool wasGamepad = !v.menu && !v.cursor && !v.keyboard;
+	bool wasGamepad = !v.menu && !v.cursor && !v.keyboard && !v.confirmExit;
 
 	if (comboPressed) {
 		ReleaseAll(encoder, send, context);
-		v.menu = !v.menu;
+		v.menu = !v.menu && !v.confirmExit;
 		v.menuRow = 0;
+		v.confirmExit = false;
 		swallow = pad.wButtons;
+	} else if (v.confirmExit) {
+		// "Exit game?": Keep playing or Exit game
+		if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+			v.confirmRow ^= 1;
+		if (pressed & XINPUT_GAMEPAD_A) {
+			if (v.confirmRow == 1) {
+				Log("Overlay: exit game");
+				g_quitRequested = true;
+			}
+			v.confirmExit = false;
+			swallow = pad.wButtons;
+		} else if (pressed & XINPUT_GAMEPAD_B) {
+			v.confirmExit = false;
+			swallow = pad.wButtons;
+		}
 	} else if (v.menu) {
 		if (pressed & XINPUT_GAMEPAD_DPAD_UP)
 			v.menuRow = (v.menuRow + MENU_ROWS - 1) % MENU_ROWS;
 		if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)
 			v.menuRow = (v.menuRow + 1) % MENU_ROWS;
 		if (pressed & XINPUT_GAMEPAD_A) {
-			if (v.menuRow == 0) {
+			if (v.menuRow == 1) {
 				v.cursor = !v.cursor;
 				v.cursorOnAt = Ms();
 				v.keyboard = false;
 				Log("Overlay: gamepad cursor %s", v.cursor ? "on" : "off");
-			} else if (v.menuRow == 1) {
+			} else if (v.menuRow == 2) {
 				v.keyboard = true;
 				v.keyRow = 1;
 				v.keyColumn = 0;
-			} else if (v.menuRow == 2) {
-				Log("Overlay: exit game");
-				g_quitRequested = true;
+			} else if (v.menuRow == 3) {
+				v.confirmExit = true;
+				v.confirmRow = 0;
 			}
 			v.menu = false;
 			swallow = pad.wButtons;
@@ -270,7 +307,7 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 	// The game's gamepad only gets the controller when nothing else has it, and not the buttons still held from a
 	// menu choice
 	memset(&toGame, 0, sizeof(toGame));
-	if (!v.menu && !v.cursor && !v.keyboard && wasGamepad) {
+	if (!v.menu && !v.cursor && !v.keyboard && !v.confirmExit && wasGamepad) {
 		toGame = pad;
 		toGame.wButtons &= ~swallow;
 	}
@@ -303,9 +340,9 @@ const char* OverlayKeyLabel(int row, int column, bool shift) {
 
 const char* OverlayMenuLabel(int row, const OverlayView& v) {
 	switch (row) {
-	case 0: return v.cursor ? "Gamepad cursor: on" : "Gamepad cursor: off";
-	case 1: return "Keyboard";
-	case 2: return "Exit game";
+	case 1: return "Mouse cursor";
+	case 2: return "Keyboard";
+	case 3: return "Exit game";
 	default: return "Back to game";
 	}
 }

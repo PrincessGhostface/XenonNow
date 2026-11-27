@@ -36,6 +36,10 @@ Settings SettingsLoad() {
 	std::string flag;
 	s.hd = ReadFileString("game:\\hd.txt", flag);
 	s.deblocking = !ReadFileString("game:\\fastdecode.txt", flag);
+	s.record = ReadFileString("game:\\record.txt", flag);
+	s.decodeThreads = 2;
+	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 && atoi(flag.c_str()) <= 3)
+		s.decodeThreads = atoi(flag.c_str());
 	s.maxKbps = 8000;
 	s.fps = 30;
 	std::string text;
@@ -50,18 +54,36 @@ Settings SettingsLoad() {
 	value = Value(text, "fps");
 	if (value == "60")
 		s.fps = 60;
+	value = Value(text, "decode_threads");
+	if (value == "1" || value == "2" || value == "3")
+		s.decodeThreads = atoi(value.c_str());
+	value = Value(text, "record");
+	if (!value.empty())
+		s.record = value == "on";
 	value = Value(text, "max_kbps");
 	int kbps = atoi(value.c_str());
 	for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
 		if (kbps == BITRATE_CHOICES[i])
 			s.maxKbps = kbps;
+#if !GFN_DEVELOPER_OPTIONS
+	s.record = false;
+#endif
 	return s;
 }
 
 bool SettingsSave(const Settings& s) {
-	char text[160];
-	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\n",
-		s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps, s.maxKbps);
+	char text[256];
+	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\ndecode_threads=%d\r\n"
+		"record=%s\r\n", s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps, s.maxKbps,
+		s.decodeThreads, s.record ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
-	return WriteFileString(PATH, text);
+	if (!WriteFileString(PATH, text))
+		return false;
+	// settings.txt now holds what these files used to switch
+	DeleteFileA("game:\\hd.txt");
+	DeleteFileA("game:\\fastdecode.txt");
+	DeleteFileA("game:\\novmx.txt");    // VMX is always on now
+	DeleteFileA("game:\\record.txt");
+	DeleteFileA("game:\\decodethreads.txt");
+	return true;
 }

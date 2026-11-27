@@ -13,6 +13,8 @@ void UiFrame();
 void UiSetStatus(const char* status);
 void UiShowCode(const char* url, const char* code);
 void UiHideCode();
+// The game being started, for the in-game menu
+void UiSetPlaying(const char* title);
 
 // The game list. The worker calls UiChooseGame and waits while the render thread runs the menu from controller input
 // (UiInput). The lists stay the worker's and unchanged while it waits.
@@ -20,6 +22,7 @@ enum MenuAction {
 	MENU_PLAY,        // appId and title are set
 	MENU_LOAD_ALL,    // the All games tab was opened before that list was fetched
 	MENU_SIGN_OUT,
+	MENU_BENCHMARK,   // run the decoder benchmark on game:\record.avc (developer option)
 	MENU_QUIT
 };
 struct MenuResult {

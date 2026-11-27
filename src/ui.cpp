@@ -3,119 +3,139 @@
 #include "video.h"
 #include "settings.h"
 #include "overlay.h"
+#include "draw.h"
+#include "images.h"
 #include <xgraphics.h>
 #include <d3dx9.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
+// The XenonNow screens, drawn on the GPU (draw.cpp) in the 1920x1080 layout of the Penpot design: the tabs (Home,
+// Library, All games, Settings), a game's page, search, the quit question, the sign-in and status screens, and over
+// the stream the Back + Start menu, the exit question, the keyboard and the start tip.
+
 namespace {
 
-// 5x7 pixel font for ASCII 32-127, one byte per row, bit 4 is the left column. Drawn for gfn360.
-const unsigned char font[96][7] = {
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 }, { 0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04 },  // space !
-	{ 0x0A, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x00 }, { 0x0A, 0x0A, 0x1F, 0x0A, 0x1F, 0x0A, 0x0A },  // " #
-	{ 0x04, 0x0F, 0x14, 0x0E, 0x05, 0x1E, 0x04 }, { 0x18, 0x19, 0x02, 0x04, 0x08, 0x13, 0x03 },  // $ %
-	{ 0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D }, { 0x04, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 },  // & '
-	{ 0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02 }, { 0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08 },  // ( )
-	{ 0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00 }, { 0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00 },  // * +
-	{ 0x00, 0x00, 0x00, 0x00, 0x0C, 0x04, 0x08 }, { 0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00 },  // , -
-	{ 0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C }, { 0x00, 0x01, 0x02, 0x04, 0x08, 0x10, 0x00 },  // . /
-	{ 0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E }, { 0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E },  // 0 1
-	{ 0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F }, { 0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E },  // 2 3
-	{ 0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02 }, { 0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E },  // 4 5
-	{ 0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E }, { 0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08 },  // 6 7
-	{ 0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E }, { 0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C },  // 8 9
-	{ 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x0C, 0x00 }, { 0x00, 0x0C, 0x0C, 0x00, 0x0C, 0x04, 0x08 },  // : ;
-	{ 0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02 }, { 0x00, 0x00, 0x1F, 0x00, 0x1F, 0x00, 0x00 },  // < =
-	{ 0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08 }, { 0x0E, 0x11, 0x01, 0x02, 0x04, 0x00, 0x04 },  // > ?
-	{ 0x0E, 0x11, 0x01, 0x0D, 0x15, 0x15, 0x0E }, { 0x0E, 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11 },  // @ A
-	{ 0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E }, { 0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E },  // B C
-	{ 0x1C, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1C }, { 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F },  // D E
-	{ 0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10 }, { 0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F },  // F G
-	{ 0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11 }, { 0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E },  // H I
-	{ 0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0C }, { 0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11 },  // J K
-	{ 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F }, { 0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11 },  // L M
-	{ 0x11, 0x11, 0x19, 0x15, 0x13, 0x11, 0x11 }, { 0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },  // N O
-	{ 0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10 }, { 0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D },  // P Q
-	{ 0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11 }, { 0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E },  // R S
-	{ 0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, { 0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E },  // T U
-	{ 0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04 }, { 0x11, 0x11, 0x11, 0x15, 0x15, 0x15, 0x0A },  // V W
-	{ 0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11 }, { 0x11, 0x11, 0x11, 0x0A, 0x04, 0x04, 0x04 },  // X Y
-	{ 0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F }, { 0x0E, 0x08, 0x08, 0x08, 0x08, 0x08, 0x0E },  // Z [
-	{ 0x00, 0x10, 0x08, 0x04, 0x02, 0x01, 0x00 }, { 0x0E, 0x02, 0x02, 0x02, 0x02, 0x02, 0x0E },  // backslash ]
-	{ 0x04, 0x0A, 0x11, 0x00, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F },  // ^ _
-	{ 0x08, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00 }, { 0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F },  // ` a
-	{ 0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x1E }, { 0x00, 0x00, 0x0E, 0x10, 0x10, 0x11, 0x0E },  // b c
-	{ 0x01, 0x01, 0x0D, 0x13, 0x11, 0x11, 0x0F }, { 0x00, 0x00, 0x0E, 0x11, 0x1F, 0x10, 0x0E },  // d e
-	{ 0x06, 0x09, 0x08, 0x1C, 0x08, 0x08, 0x08 }, { 0x00, 0x0F, 0x11, 0x11, 0x0F, 0x01, 0x0E },  // f g
-	{ 0x10, 0x10, 0x16, 0x19, 0x11, 0x11, 0x11 }, { 0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E },  // h i
-	{ 0x02, 0x00, 0x06, 0x02, 0x02, 0x12, 0x0C }, { 0x10, 0x10, 0x12, 0x14, 0x18, 0x14, 0x12 },  // j k
-	{ 0x0C, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E }, { 0x00, 0x00, 0x1A, 0x15, 0x15, 0x11, 0x11 },  // l m
-	{ 0x00, 0x00, 0x16, 0x19, 0x11, 0x11, 0x11 }, { 0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E },  // n o
-	{ 0x00, 0x00, 0x1E, 0x11, 0x1E, 0x10, 0x10 }, { 0x00, 0x00, 0x0D, 0x13, 0x0F, 0x01, 0x01 },  // p q
-	{ 0x00, 0x00, 0x16, 0x19, 0x10, 0x10, 0x10 }, { 0x00, 0x00, 0x0E, 0x10, 0x0E, 0x01, 0x1E },  // r s
-	{ 0x08, 0x08, 0x1C, 0x08, 0x08, 0x09, 0x06 }, { 0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D },  // t u
-	{ 0x00, 0x00, 0x11, 0x11, 0x11, 0x0A, 0x04 }, { 0x00, 0x00, 0x11, 0x11, 0x15, 0x15, 0x0A },  // v w
-	{ 0x00, 0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11 }, { 0x00, 0x00, 0x11, 0x11, 0x0F, 0x01, 0x0E },  // x y
-	{ 0x00, 0x00, 0x1F, 0x02, 0x04, 0x08, 0x1F }, { 0x02, 0x04, 0x04, 0x08, 0x04, 0x04, 0x02 },  // z {
-	{ 0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04 }, { 0x08, 0x04, 0x04, 0x02, 0x04, 0x04, 0x08 },  // | }
-	{ 0x00, 0x00, 0x08, 0x15, 0x02, 0x00, 0x00 }, { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },  // ~ DEL
-};
+using namespace Draw;
 
-const int CANVAS_W = 640, CANVAS_H = 360;
-const DWORD BACKGROUND = 0xFF101418, TEXT = 0xFFD8DEE4, DIM = 0xFF7A8794, ACCENT = 0xFF76B900, CODE_BG = 0xFF1E252C;
-const DWORD SELECTED_TEXT = 0xFF101418;
+// The design's colors
+const DWORD BG = 0xFF0E0F10, SURFACE = 0xFF17191B, SURFACE2 = 0xFF212427, LINE = 0xFF2E3236;
+const DWORD TEXT = 0xFFF2F4F2, MUTED = 0xFF9BA19D, DIM = 0xFF62686A;
+const DWORD ACCENT = 0xFF8CDB3F, TEAL = 0xFF2FCF9A, DANGER = 0xFFFF6B7A, WARN = 0xFFFFB547;
+const DWORD ON_ACCENT = 0xFF0E0F10, DANGER_BG = 0xFF3A1A1E, ACCENT_BG = 0xFF1E2A16;
+const DWORD BUTTON_A = 0xFF5EC26A, BUTTON_B = 0xFFE5534B, BUTTON_X = 0xFF4A8FE7, BUTTON_Y = 0xFFE8B931;
+
+DWORD Alpha(DWORD color, float alpha) {
+	return ((DWORD)(alpha * 255 + 0.5f) << 24) | (color & 0x00FFFFFF);
+}
 
 struct Vertex { float x, y, u, v; };
 
 D3DDevice* device;
+int backWidth = 1280, backHeight = 720;
 D3DVertexDeclaration* declaration;
 D3DVertexShader* vertexShader;
-D3DPixelShader* pixelShader;
-D3DPixelShader* overlayShader;    // the canvas with its alpha, over the video
-D3DTexture* textures[2];
-int nextTexture;
 D3DPixelShader* yuvShader;
 D3DTexture* videoTextures[2][3];    // two sets of Y, U, V planes, drawn alternately
 int videoWidth, videoHeight, videoSet = -1;
 unsigned int videoNumber;
-DWORD canvas[CANVAS_W * CANVAS_H];
+float dt = 1 / 60.0f;               // seconds since the last frame, for the animations
 
 CRITICAL_SECTION stateLock;
 char status[160] = "Starting";
 char codeUrl[200];
 char code[32];
+char playingTitle[128];
+DWORD playingSince;
 
-// Menus: the worker waits in UiChooseGame while the render thread runs them. The lists are only read while
-// menuActive is set, and the worker leaves them alone until menuDone.
+// ---- Menu state (render thread) ----
+// The worker waits in UiChooseGame while the render thread runs the menus. The lists are only read while menuActive is
+// set, and the worker leaves them alone until menuDone.
 volatile bool menuActive;
 HANDLE menuDone;
 MenuResult menuResult;
-const std::vector<Game>* lists[2];
+const std::vector<Game>* lists[2];  // the library, all games
 bool allLoaded;
-int tab;                    // 0 library, 1 all games
-int selected[2], top[2];
-bool settingsOpen;
-int settingsRow;
-Settings settings;
-const int SETTINGS_ROWS = 4;
-const int LIST_TOP = 62, ROW_HEIGHT = 20, LIST_ROWS = 13, TITLE_CHARS = 44;
 
-// Held buttons repeat after REPEAT_DELAY_MS, every REPEAT_MS
+enum Tab { TAB_HOME, TAB_LIBRARY, TAB_ALL, TAB_SETTINGS, TABS };
+const char* const TAB_NAMES[TABS] = { "Home", "Library", "All games", "Settings" };
+enum Focus { FOCUS_TABS, FOCUS_CONTENT, FOCUS_SEARCH, FOCUS_KEYBOARD, FOCUS_DETAIL, FOCUS_QUIT, FOCUS_CATEGORIES,
+	FOCUS_ROWS };
+int tab = TAB_LIBRARY;
+Focus focus = FOCUS_CONTENT;
+Focus quitFrom;                     // where the quit question came from
+int quitRow;                        // 0 stay, 1 quit
+Game detailGame;                    // the game whose page is open
+bool detailExpanded;                // its whole description is showing
+
+// Library and All games: a grid of the games matching the search
+const int COLUMNS = 5;
+const int TILE_PICTURE = 330;        // the tile pictures' width: about the tile's at 1080p
+const float TILE_W = 324, TILE_H = 182, TILE_GAP = 24, GRID_X = 96, GRID_Y = 236, GRID_ROW = TILE_H + 40;
+std::string query[2];
+std::vector<int> matches[2];        // indexes into lists[i] that match query[i]
+const std::vector<Game>* matchedList[2];
+size_t matchedSize[2];
+std::string matchedQuery[2];
+bool matchedOnce[2];
+int selected[2];
+
+// Home: rows of games
+const int HOME_ROWS = 3, HOME_MAX = 20;
+int homeRow, homeColumn[HOME_ROWS];
+
+// The search keyboard
+const char* const SEARCH_KEYS[4] = { "1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-:." };
+int keyRow = 1, keyColumn;
+
+// Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
+enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
+	ROW_SIGN_OUT };
+const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
+#if GFN_DEVELOPER_OPTIONS
+	ROW_RECORD, ROW_BENCHMARK,
+#endif
+	ROW_SIGN_OUT };
+const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
+const char* const CATEGORIES[3] = { "Stream", "Decoder", "Account" };
+int settingsCategory, settingsRow;
+Settings settings;
+
+int CategoryOf(SettingsRowId row) {
+	return row <= ROW_BITRATE ? 0 : row == ROW_SIGN_OUT ? 2 : 1;
+}
+
+bool DeveloperRow(SettingsRowId row) {
+	return row == ROW_RECORD || row == ROW_BENCHMARK;
+}
+
+// Animated values: they move toward their targets each frame
+struct Anim {
+	float value;
+	bool set;
+	void To(float target, float speed = 16) {
+		if (!set) {
+			value = target;
+			set = true;
+		} else {
+			value += (target - value) * (1 - expf(-speed * dt));
+		}
+	}
+	void Jump(float v) { value = v; set = true; }
+};
+Anim sharpFade, tabX, tabW, gridScroll, ringX, ringY, ringAlpha, homeScroll[HOME_ROWS], contentFade, detailFade, detailScroll,
+	quitFade, keyboardSlide, categoryY, keyX, keyY;
+
+// Held buttons repeat after REPEAT_DELAY_MS, every REPEAT_MS. The triggers page through the game list.
 const DWORD REPEAT_DELAY_MS = 400, REPEAT_MS = 70;
+const WORD PAGE_UP = 0x0400, PAGE_DOWN = 0x0800;    // bits XInput leaves unused
 WORD lastButtons;
 DWORD pressedAt, repeatedAt;
 
 const char vsSource[] =
 	"struct V { float4 pos : POSITION; float2 uv : TEXCOORD0; };\n"
 	"V main(V v) { return v; }\n";
-const char psSource[] =
-	"sampler canvas : register(s0);\n"
-	"float4 main(float2 uv : TEXCOORD0) : COLOR { return float4(tex2D(canvas, uv).rgb, 1); }\n";
-
-const char overlaySource[] =
-	"sampler canvas : register(s0);\n"
-	"float4 main(float2 uv : TEXCOORD0) : COLOR { return tex2D(canvas, uv); }\n";
 
 // YUV to RGB with the stream's levels and matrix: c0 = (Y offset, Y scale), c1-c3 = the U and V weights of R, G, B
 const char yuvSource[] =
@@ -162,264 +182,1298 @@ ID3DXBuffer* Compile(const char* source, const char* profile) {
 	return SUCCEEDED(hr) ? code : nullptr;
 }
 
-void Fill(int x, int y, int w, int h, DWORD color) {
-	for (int j = y; j < y + h && j < CANVAS_H; j++)
-		for (int i = x; i < x + w && i < CANVAS_W; i++)
-			if (i >= 0 && j >= 0)
-				canvas[j * CANVAS_W + i] = color;
+// ---- Pieces shared by the screens ----
+
+// The logo's mark on a 128 unit grid: a short white bar, a green dot in a ring, and a long bar from green to teal
+void Mark(float x, float y, float size, DWORD light = TEXT) {
+	float k = size / 128;
+	Line(x + 22 * k, y + 106 * k, x + 52 * k, y + 72 * k, 22 * k, light, light);
+	Ring(x + 98 * k, y + 30 * k, 25 * k, 3 * k, Alpha(ACCENT, 0.35f));
+	Circle(x + 98 * k, y + 30 * k, 14 * k, ACCENT);
+	Line(x + 22 * k, y + 22 * k, x + 106 * k, y + 106 * k, 24 * k, ACCENT, TEAL);
 }
 
-// Draws text at scale pixels per font pixel, returns the x after it
-int Text(int x, int y, const char* text, DWORD color, int scale) {
-	for (; *text; text++) {
-		unsigned char c = (unsigned char)*text;
-		const unsigned char* glyph = font[(c >= 32 && c < 128) ? c - 32 : '?' - 32];
-		for (int row = 0; row < 7; row++)
-			for (int col = 0; col < 5; col++)
-				if (glyph[row] & (0x10 >> col))
-					Fill(x + col * scale, y + row * scale, scale, scale, color);
-		x += 6 * scale;
+// The mark with XENON NOW beside it, height 52 (the top bar) or 96 (sign-in)
+void Logo(float x, float y, bool large) {
+	float h = large ? 96.0f : 52.0f;
+	Font bold = large ? LOGO_BOLD_LARGE : LOGO_BOLD, light = large ? LOGO_LIGHT_LARGE : LOGO_LIGHT;
+	Mark(x, y, h);
+	float tx = x + h * 1.22f, ty = y + h * 0.22f;
+	float end = Text(tx, ty, bold, "XENON", TEXT, 1);
+	Text(end + FontSize(bold) * 0.25f, ty, light, "NOW", ACCENT, 1);
+}
+
+float LogoWidth(bool large) {
+	float h = large ? 96.0f : 52.0f;
+	Font bold = large ? LOGO_BOLD_LARGE : LOGO_BOLD, light = large ? LOGO_LIGHT_LARGE : LOGO_LIGHT;
+	return h * 1.22f + TextWidth(bold, "XENON", 1) + FontSize(bold) * 0.25f + TextWidth(light, "NOW", 1);
+}
+
+// The dark background with a soft green light in a corner
+void Background(float glowX, float glowY) {
+	Rect(0, 0, 1920, 1080, BG);
+	Shape(Box(glowX, glowY, 1100, 1100, Alpha(0xFF2E5A22, 0.45f), 550).Soft(420));
+}
+
+// A controller button: colored circle for A/B/X/Y, a pill for the rest. Returns the x after its label.
+float Hint(float x, float y, const char* button, const char* label) {
+	DWORD color = 0;
+	if (!strcmp(button, "A")) color = BUTTON_A;
+	if (!strcmp(button, "B")) color = BUTTON_B;
+	if (!strcmp(button, "X")) color = BUTTON_X;
+	if (!strcmp(button, "Y")) color = BUTTON_Y;
+	float w;
+	if (color) {
+		Circle(x + 17, y + 17, 17, color);
+		TextMiddle(x, y + 17, 34, LABEL_BOLD, button, 0xFFFFFFFF);
+		w = 34;
+	} else {
+		Font font = (unsigned char)button[0] >= 0x80 ? LABEL_BOLD : KEY;
+		w = TextWidth(font, button) + 26;
+		if (w < 48)
+			w = 48;
+		Shape(Box(x, y + 2, w, 30, SURFACE2, 15).Outline(2, LINE));
+		TextMiddle(x, y + 17, w, font, button, TEXT);
 	}
-	return x;
+	return Text(x + w + 10, y + 5, BODY, label, MUTED);
 }
 
-// Text cut to fit "chars" characters, with ".." when it was longer
-std::string Fit(const std::string& text, size_t chars) {
-	if (text.size() <= chars)
-		return text;
-	return text.substr(0, chars - 2) + "..";
+// A row of hints along the bottom over a dark band: pairs of button and label
+void HintBar(const char* const* items, int count, const char* right = nullptr) {
+	Rect(0, 1004, 1920, 76, Alpha(BG, 0.94f));
+	float x = 96;
+	for (int i = 0; i < count * 2; i += 2)
+		x = Hint(x, 1024, items[i], items[i + 1]) + 40;
+	if (right)
+		TextRight(1824, 1030, BODY, right, DIM);
+}
+
+// The top bar: logo and tabs, the underline sliding to the current one
+void TopBar() {
+	Logo(96, 44, false);
+	float x = 520, activeX = 0, activeW = 0;
+	for (int i = 0; i < TABS; i++) {
+		bool on = i == tab;
+		Font font = on ? LABEL_BOLD : LABEL;
+		float w = TextWidth(font, TAB_NAMES[i]);
+		if (on && focus == FOCUS_TABS)
+			Shape(Box(x - 20, 40, w + 40, 64, Alpha(SURFACE2, 0.9f), 32).Outline(2, ACCENT));
+		Text(x, 54, font, TAB_NAMES[i], on ? TEXT : MUTED);
+		if (on) {
+			activeX = x;
+			activeW = w;
+		}
+		x += w + 48;
+	}
+	tabX.To(activeX, 20);
+	tabW.To(activeW, 20);
+	Rect(tabX.value, 92, tabW.value, 4, ACCENT, 2);
+}
+
+// Two colors for a game without a picture yet, the same for the same title
+void ArtColors(const std::string& title, DWORD& a, DWORD& b) {
+	static const DWORD pairs[][2] = {
+		{ 0xFF2E5C9A, 0xFF7A3FC2 }, { 0xFF5A4A2A, 0xFF1E2A20 }, { 0xFF6A1E1E, 0xFF1A1A1A }, { 0xFFC9B43A, 0xFF2A1E3A },
+		{ 0xFF1E5AA8, 0xFFC25A1E }, { 0xFF3A1E4A, 0xFFC23A3A }, { 0xFF1EA88A, 0xFF2A3A6A }, { 0xFF3A6A2A, 0xFF1A2A3A },
+		{ 0xFF6A3A1E, 0xFF2A1A3A }, { 0xFF1E3A6A, 0xFF0E1A2A }, { 0xFF5A1E5A, 0xFF1A0E2A }, { 0xFF2A6A6A, 0xFF1A2A2A },
+	};
+	unsigned int hash = 2166136261u;
+	for (size_t i = 0; i < title.size(); i++)
+		hash = (hash ^ (unsigned char)title[i]) * 16777619u;
+	const DWORD* pair = pairs[hash % (sizeof(pairs) / sizeof(pairs[0]))];
+	a = pair[0];
+	b = pair[1];
+}
+
+DWORD Darker(DWORD c, float f) {
+	DWORD r = (DWORD)(((c >> 16) & 255) * f), g = (DWORD)(((c >> 8) & 255) * f), b = (DWORD)((c & 255) * f);
+	return 0xFF000000 | (r << 16) | (g << 8) | b;
+}
+
+// The store's name as people know it
+std::string StoreName(const std::string& store) {
+	static const char* const names[][2] = {
+		{ "STEAM", "Steam" }, { "EPIC", "Epic Games Store" }, { "EGS", "Epic Games Store" }, { "UBISOFT", "Ubisoft" },
+		{ "UPLAY", "Ubisoft" }, { "EA_APP", "EA app" }, { "ORIGIN", "EA app" }, { "XBOX", "Xbox" }, { "GOG", "GOG" },
+		{ "BATTLENET", "Battle.net" }, { "MICROSOFT", "Microsoft Store" }, { "UNKNOWN", "" }, { "NONE", "" },
+	};
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		if (store == names[i][0])
+			return names[i][1];
+	std::string out = store;
+	for (size_t i = 1; i < out.size(); i++)
+		out[i] = (char)tolower((unsigned char)out[i]);
+	return out;
+}
+
+std::string StoreChip(const std::string& store) {
+	std::string name = StoreName(store);
+	return name == "Epic Games Store" ? "Epic" : name;
+}
+
+// A spinner: a short arc going round
+void Spinner(float cx, float cy, float r) {
+	Ring(cx, cy, r, 4, LINE);
+	float a = (Ms() % 1000) / 1000.0f * 6.2831853f;
+	for (int i = 0; i < 6; i++) {
+		float a0 = a + i * 0.25f, a1 = a0 + 0.25f;
+		Line(cx + r * cosf(a0), cy + r * sinf(a0), cx + r * cosf(a1), cy + r * sinf(a1), 4, ACCENT, ACCENT);
+	}
+}
+
+void Toggle(float x, float y, bool on) {
+	Rect(x, y, 64, 28, on ? ACCENT : LINE, 14);
+	Circle(x + (on ? 49.0f : 15.0f), y + 14, 11, on ? ON_ACCENT : MUTED);
+}
+
+// Text broken into lines that fit width
+std::vector<std::string> WrapLines(Font font, const std::string& text, float width) {
+	std::vector<std::string> lines;
+	std::string line;
+	size_t at = 0;
+	while (at < text.size()) {
+		size_t end = text.find(' ', at);
+		if (end == std::string::npos)
+			end = text.size();
+		std::string word = text.substr(at, end - at);
+		std::string candidate = line.empty() ? word : line + " " + word;
+		if (!line.empty() && TextWidth(font, candidate.c_str()) > width) {
+			lines.push_back(line);
+			line = word;
+		} else {
+			line = candidate;
+		}
+		at = end + 1;
+	}
+	if (!line.empty())
+		lines.push_back(line);
+	return lines;
+}
+
+// A question in the middle of the screen with two buttons; selected is 0 (the safe one) or 1
+void Dialog(const char* title, const char* body, const char* stay, const char* leave, int selected, float fade,
+	bool warning) {
+	SetOpacity(fade);
+	Rect(0, 0, 1920, 1080, 0xA6000000);
+	const float w = 720, h = 330, x = 600, y = 375 + (1 - fade) * 30;
+	Shape(Box(x, y + 20, w, h, 0x8C000000, 20).Soft(60));
+	Shape(Box(x, y, w, h, SURFACE, 20).Outline(2, LINE));
+	if (warning) {
+		Circle(x + 76, y + 76, 28, DANGER_BG);
+		TextMiddle(x + 48, y + 76, 56, TITLE, "!", DANGER);
+	} else {
+		Mark(x + 48, y + 48, 56);
+	}
+	Text(x + 124, y + 52, TITLE, title, TEXT);
+	TextWrapped(x + 124, y + 108, w - 172, LABEL, body, MUTED, 30);
+	float by = y + h - 104;
+	Shape(Box(x + 124, by, 260, 60, SURFACE2, 10).Outline(selected == 0 ? 3.0f : 0.0f, ACCENT));
+	TextMiddle(x + 124, by + 30, 260, LABEL_BOLD, stay, TEXT);
+	Shape(Box(x + 400, by, 260, 60, DANGER_BG, 10).Outline(selected == 1 ? 3.0f : 0.0f, DANGER));
+	TextMiddle(x + 400, by + 30, 260, LABEL_BOLD, leave, DANGER);
+	SetOpacity(1);
+}
+
+// ---- Game tiles ----
+
+// The tile's picture when it has loaded, its colors until then
+void TileArt(const Game& game, float x, float y, float w, float h, float radius) {
+	D3DTexture* picture = ImagesGet(CatalogImageUrl(game.art, TILE_PICTURE));
+	if (picture) {
+		float u0, v0, u1, v1;
+		Cover(picture, w, h, u0, v0, u1, v1);
+		Image(picture, x, y, w, h, radius, u0, v0, u1, v1);
+	} else {
+		DWORD a, b;
+		ArtColors(game.title, a, b);
+		Shape(Box(x, y, w, h, a, radius).Diagonal(a, b));
+	}
+}
+
+void Tile(const Game& game, float x, float y) {
+	if (y > 1080 || y + TILE_H < 0 || x > 1920 || x + TILE_W < 0) {
+		// Close to the screen: fetch the picture now, so it's there when it scrolls in
+		if (y < 1080 + 2 * GRID_ROW && y + TILE_H > -GRID_ROW && x < 1920 + 4 * TILE_W)
+			ImagesGet(CatalogImageUrl(game.art, TILE_PICTURE));
+		return;
+	}
+	TileArt(game, x, y, TILE_W, TILE_H, 10);
+	Shape(Box(x, y + TILE_H - 90, TILE_W, 90, 0, 10).Vertical(0x00000000, 0xD0000000));
+	Text(x + 18, y + TILE_H - 42, TILE, Fit(TILE, game.title, TILE_W - 36).c_str(), TEXT);
+	std::string chip = StoreChip(game.store);
+	if (!chip.empty()) {
+		float w = TextWidth(CHIP, chip.c_str()) + 24;
+		Rect(x + TILE_W - 14 - w, y + 14, w, 26, 0x8C000000, 13);
+		TextMiddle(x + TILE_W - 14 - w, y + 27, w, CHIP, chip.c_str(), TEXT);
+	}
+}
+
+// The focus ring around the selected tile, sliding between tiles and fading when the focus is elsewhere. The glow goes
+// behind the tiles (FocusGlow, which also moves the ring), the outline over them (FocusRing).
+// The selected game's big picture is fetched once it has stayed selected a moment, so its page opens sharp
+const Game* hovered;
+DWORD hoveredSince;
+
+// The game page's picture: only the sharp one is shown, fading in once it's here
+const int SHARP_PICTURE = 1920, SHARP_URGENCY = 1;
+
+void Prefetch(const Game* game) {
+	if (game != hovered) {
+		hovered = game;
+		hoveredSince = Ms();
+	}
+	if (game && Ms() - hoveredSince > 200)
+		ImagesGet(CatalogImageUrl(game->hero, SHARP_PICTURE), SHARP_URGENCY);
+}
+
+void FocusGlow(float x, float y, bool shown) {
+	ringX.To(x, 22);
+	ringY.To(y, 22);
+	ringAlpha.To(shown ? 1.0f : 0.0f, 14);
+	if (ringAlpha.value < 0.02f)
+		return;
+	SetOpacity(ringAlpha.value);
+	Shape(Box(ringX.value - 4, ringY.value - 4, TILE_W + 8, TILE_H + 8, Alpha(ACCENT, 0.5f), 14).Soft(30));
+	SetOpacity(1);
+}
+
+void FocusRing() {
+	if (ringAlpha.value < 0.02f)
+		return;
+	SetOpacity(ringAlpha.value);
+	Shape(Box(ringX.value - 4, ringY.value - 4, TILE_W + 8, TILE_H + 8, 0x00000000, 14).Outline(4, ACCENT));
+	SetOpacity(1);
+}
+
+// ---- Search ----
+
+std::string Lower(const std::string& s) {
+	std::string out = s;
+	for (size_t i = 0; i < out.size(); i++)
+		out[i] = (char)tolower((unsigned char)out[i]);
+	return out;
+}
+
+// The games of list i that match its search, refreshed when the list or the search changes
+const std::vector<int>& Matches(int i) {
+	const std::vector<Game>* list = lists[i];
+	size_t size = list ? list->size() : 0;
+	if (!matchedOnce[i] || matchedList[i] != list || matchedSize[i] != size || matchedQuery[i] != query[i]) {
+		matchedOnce[i] = true;
+		matchedList[i] = list;
+		matchedSize[i] = size;
+		matchedQuery[i] = query[i];
+		matches[i].clear();
+		std::string needle = Lower(query[i]);
+		for (size_t g = 0; g < size; g++)
+			if (needle.empty() || Lower((*list)[g].title).find(needle) != std::string::npos)
+				matches[i].push_back((int)g);
+		if (selected[i] >= (int)matches[i].size())
+			selected[i] = matches[i].empty() ? 0 : (int)matches[i].size() - 1;
+	}
+	return matches[i];
+}
+
+void SearchField(int i, float x, float y, float w) {
+	bool on = focus == FOCUS_SEARCH || focus == FOCUS_KEYBOARD;
+	Shape(Box(x, y, w, 56, SURFACE2, 28).Outline(2, on ? ACCENT : LINE));
+	DWORD icon = on ? TEXT : MUTED;
+	Ring(x + 32, y + 25, 10, 3, icon);
+	Line(x + 39, y + 32, x + 46, y + 39, 3, icon, icon);
+	if (query[i].empty() && focus != FOCUS_KEYBOARD) {
+		Text(x + 62, y + 14, LABEL, i == 0 ? "Search your library" : "Search all games", DIM);
+	} else {
+		std::string shown = Fit(LABEL, query[i], w - 220);
+		float end = Text(x + 62, y + 14, LABEL, shown.c_str(), TEXT);
+		if (focus == FOCUS_KEYBOARD && (Ms() / 500) % 2 == 0)
+			Rect(end + 3, y + 14, 2, 28, ACCENT);
+	}
+	if (!query[i].empty()) {
+		char text[32];
+		size_t n = Matches(i).size();
+		_snprintf(text, sizeof(text), "%u result%s", (unsigned)n, n == 1 ? "" : "s");
+		text[sizeof(text) - 1] = 0;
+		TextRight(x + w - 24, y + 17, BODY, text, MUTED);
+	}
+}
+
+void SearchKeyboard() {
+	keyboardSlide.To(focus == FOCUS_KEYBOARD ? 0.0f : 1.0f, 18);
+	if (keyboardSlide.value > 0.99f)
+		return;
+	const float kx = 360, kw = 1200, cell = 104, gap = 8;
+	float ky = 700 + keyboardSlide.value * 400;
+	SetOpacity(1 - keyboardSlide.value);
+	Shape(Box(kx, ky - 12, kw, 300, 0x80000000, 20).Soft(40));
+	Shape(Box(kx, ky, kw, 300, Alpha(SURFACE, 0.97f), 20).Outline(2, LINE));
+	float x0 = kx + 32, y0 = ky + 24;
+	static const char* const bottom[3] = { "Space", "Delete", "Done" };
+	static const int starts[3] = { 0, 4, 7 }, spans[3] = { 4, 3, 3 };
+	// The key highlight slides
+	float hx, hw;
+	if (keyRow < 4) {
+		hx = x0 + keyColumn * (cell + gap);
+		hw = cell;
+	} else {
+		int part = keyColumn < 4 ? 0 : keyColumn < 7 ? 1 : 2;
+		hx = x0 + starts[part] * (cell + gap);
+		hw = spans[part] * cell + (spans[part] - 1) * gap;
+	}
+	keyX.To(hx, 26);
+	keyY.To(keyRow * 52.0f, 26);
+	for (int r = 0; r < 4; r++)
+		for (int c = 0; c < 10; c++)
+			Rect(x0 + c * (cell + gap), y0 + r * 52, cell, 44, SURFACE2, 8);
+	for (int i = 0; i < 3; i++) {
+		float x = x0 + starts[i] * (cell + gap), w = spans[i] * cell + (spans[i] - 1) * gap;
+		Shape(Box(x, y0 + 4 * 52, w, 44, i == 2 ? ACCENT_BG : SURFACE2, 8).Outline(i == 2 ? 2.0f : 0.0f, ACCENT));
+	}
+	Rect(keyX.value, y0 + keyY.value, hw, 44, ACCENT, 8);
+	for (int r = 0; r < 4; r++)
+		for (int c = 0; c < 10; c++) {
+			char label[2] = { (char)toupper((unsigned char)SEARCH_KEYS[r][c]), 0 };
+			bool on = r == keyRow && c == keyColumn;
+			TextMiddle(x0 + c * (cell + gap), y0 + r * 52 + 22, cell, LABEL_BOLD, label, on ? ON_ACCENT : TEXT);
+		}
+	for (int i = 0; i < 3; i++) {
+		float x = x0 + starts[i] * (cell + gap), w = spans[i] * cell + (spans[i] - 1) * gap;
+		bool on = keyRow == 4 && keyColumn >= starts[i] && keyColumn < starts[i] + spans[i];
+		TextMiddle(x, y0 + 4 * 52 + 22, w, LABEL_BOLD, bottom[i], on ? ON_ACCENT : i == 2 ? ACCENT : TEXT);
+	}
+	SetOpacity(1);
+}
+
+// ---- Library and All games ----
+
+void DrawGrid(int i) {
+	const std::vector<int>& found = Matches(i);
+	const std::vector<Game>& list = *lists[i];
+	int count = (int)found.size();
+	int sel = selected[i];
+
+	// Scrolls a row at a time, keeping the selected row second from the top once there's room
+	int selRow = sel / COLUMNS, rows = (count + COLUMNS - 1) / COLUMNS;
+	int topRow = selRow - 1 < 0 ? 0 : selRow - 1;
+	if (topRow > rows - 3)
+		topRow = rows - 3 < 0 ? 0 : rows - 3;
+	gridScroll.To(topRow * GRID_ROW, 14);
+	float scroll = gridScroll.value;
+	int firstRow = (int)(scroll / GRID_ROW);
+	if (count)
+		FocusGlow(GRID_X + (sel % COLUMNS) * (TILE_W + TILE_GAP), GRID_Y + selRow * GRID_ROW - scroll,
+			focus == FOCUS_CONTENT);
+	// Two rows past the screen too: Tile fetches their pictures ahead
+	for (int row = firstRow; row < firstRow + 7 && row < rows; row++)
+		for (int column = 0; column < COLUMNS; column++) {
+			int index = row * COLUMNS + column;
+			if (index >= count)
+				break;
+			Tile(list[found[index]], GRID_X + column * (TILE_W + TILE_GAP), GRID_Y + row * GRID_ROW - scroll);
+		}
+	if (count && focus == FOCUS_CONTENT)
+		Prefetch(&list[found[sel]]);
+	if (count)
+		FocusRing();
+	else
+		Text(96, GRID_Y + 20, LABEL, query[i].empty() ? "No games here yet." : "No games match your search.", MUTED);
+	// Tiles scroll away under the title line
+	Rect(0, 0, 1920, 196, BG);
+	Shape(Box(0, 196, 1920, 40, BG).Vertical(BG, Alpha(BG, 0)));
+
+	char countText[48];
+	_snprintf(countText, sizeof(countText), "%u game%s", (unsigned)list.size(), list.size() == 1 ? "" : "s");
+	countText[sizeof(countText) - 1] = 0;
+	float end = Text(96, 138, H2, i == 0 ? "My library" : "All games", TEXT);
+	Text(end + 24, 146, BODY, countText, DIM);
+	SearchField(i, 1224, 130, 600);
+}
+
+// ---- Home ----
+
+// The games of a Home row: recently played, your library, and the most popular of all games
+int HomeRow(int row, const Game** out) {
+	int n = 0;
+	if (row == 0 && lists[0]) {
+		for (size_t g = 0; g < lists[0]->size() && n < HOME_MAX; g++)
+			if (!(*lists[0])[g].lastPlayed.empty())
+				out[n++] = &(*lists[0])[g];
+	} else if (row == 1 && lists[0]) {
+		for (size_t g = 0; g < lists[0]->size() && n < HOME_MAX; g++)
+			out[n++] = &(*lists[0])[g];
+	} else if (row == 2 && lists[1]) {
+		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
+			out[n++] = &(*lists[1])[g];
+	}
+	return n;
+}
+
+void DrawHome() {
+	static const char* const titles[HOME_ROWS] = { "Continue playing", "Your library", "Popular on XenonNow" };
+	// Where the selected tile is, for the glow behind the tiles
+	float y = 140;
+	for (int row = 0; row < HOME_ROWS; row++) {
+		const Game* games[HOME_MAX];
+		int n = HomeRow(row, games);
+		if (!n)
+			continue;
+		if (row == homeRow) {
+			int column = homeColumn[row] < n ? homeColumn[row] : n - 1;
+			if (focus == FOCUS_CONTENT)
+				Prefetch(games[column]);
+			int first = column - 3 < 0 ? 0 : column - 3;
+			homeScroll[row].To(first * (TILE_W + TILE_GAP), 14);
+			FocusGlow(GRID_X + column * (TILE_W + TILE_GAP) - homeScroll[row].value, y + 56, focus == FOCUS_CONTENT);
+		}
+		y += 56 + TILE_H + 50;
+	}
+	y = 140;
+	for (int row = 0; row < HOME_ROWS; row++) {
+		const Game* games[HOME_MAX];
+		int n = HomeRow(row, games);
+		if (!n) {
+			homeScroll[row].Jump(0);
+			continue;
+		}
+		Text(96, y, H2, titles[row], TEXT);
+		int column = homeColumn[row] < n ? homeColumn[row] : n - 1;
+		// Scrolls so the selected tile is never last on screen
+		int first = column - 3 < 0 ? 0 : column - 3;
+		if (row != homeRow)
+			homeScroll[row].To(first * (TILE_W + TILE_GAP), 14);
+		for (int c = 0; c < n; c++)
+			Tile(*games[c], GRID_X + c * (TILE_W + TILE_GAP) - homeScroll[row].value, y + 56);
+		y += 56 + TILE_H + 50;
+	}
+	if (y == 140)
+		Text(96, 150, LABEL, "Your games show up here once your library loads.", MUTED);
+	FocusRing();
+}
+
+// ---- A game's page ----
+
+// Fills the screen with a wide picture; a square or tall one is shown whole on the right instead of zoomed in
+void HeroPicture(D3DTexture* picture) {
+	D3DSURFACE_DESC desc;
+	if (SUCCEEDED(picture->GetLevelDesc(0, &desc)) && desc.Width < desc.Height * 1.4f) {
+		float w = 1080 * desc.Width / (float)desc.Height;
+		Image(picture, 1920 - w, 0, w, 1080, 0);
+	} else {
+		float u0, v0, u1, v1;
+		Cover(picture, 1920, 1080, u0, v0, u1, v1);
+		Image(picture, 0, 0, 1920, 1080, 0, u0, v0, u1, v1);
+	}
+}
+
+void DrawDetail() {
+	const Game& game = detailGame;
+	detailFade.To(1, 10);
+	float fade = detailFade.value;
+	Rect(0, 0, 1920, 1080, BG);
+	SetOpacity(fade);
+	// The full-width picture first; the tile's smaller one until it's here
+	// The tile's picture, then the sharp one fading in over it when it arrives
+	// Nothing but the background until the sharp picture is here, then it fades in
+	D3DTexture* sharp = ImagesGet(CatalogImageUrl(game.hero, SHARP_PICTURE), SHARP_URGENCY);
+	sharpFade.To(sharp ? 1.0f : 0.0f, 8);
+	Shape(Box(1000, -300, 1100, 1100, Alpha(0xFF2E5A22, 0.45f), 550).Soft(420));
+	if (sharp) {
+		SetOpacity(fade * sharpFade.value);
+		HeroPicture(sharp);
+		SetOpacity(fade);
+	}
+	Shape(Box(0, 0, 1400, 1080, BG).Horizontal(Alpha(BG, 0.96f), Alpha(BG, 0)));
+	Shape(Box(0, 480, 1920, 600, BG).Vertical(Alpha(BG, 0), BG));
+
+	// Three lines of the description; pressing down slides the page up and shows all of it
+	std::vector<std::string> lines = WrapLines(LABEL, game.description, 1100);
+	size_t shown = detailExpanded ? lines.size() : (lines.size() < 3 ? lines.size() : 3);
+	float base = 250 + (1 - fade) * 40;
+	float bodyTop = base + 470;    // well below the PLAY button
+	float fullBottom = bodyTop + lines.size() * 34.0f;
+	detailScroll.To(detailExpanded && fullBottom > 980 ? fullBottom - 980 : 0, 12);
+	float y = base - detailScroll.value;
+	Text(96, y, CAPS, game.lastPlayed.empty() ? "READY TO PLAY" : "RECENTLY PLAYED", ACCENT, 3);
+	Font big = TextWidth(HERO, game.title.c_str()) <= 1300 ? HERO : H1;
+	Text(96, y + 30, big, Fit(big, game.title, 1300).c_str(), TEXT);
+	std::string store = StoreName(game.store);
+	Text(100, y + 142, LABEL, store.empty() ? "Ready to play" : store.c_str(), MUTED);
+	float by = y + 200;
+	Shape(Box(92, by - 4, 228, 72, Alpha(ACCENT, 0.45f), 12).Soft(26));
+	Rect(96, by, 220, 64, ACCENT, 8);
+	TextMiddle(96, by + 32, 220, BUTTON, "PLAY", ON_ACCENT, 2);
+	float ty = bodyTop - detailScroll.value;
+	for (size_t i = 0; i < shown; i++) {
+		std::string line = lines[i];
+		if (!detailExpanded && i == shown - 1 && lines.size() > shown)
+			line = Fit(LABEL, line + " \xE2\x80\xA6", 1100);
+		float ly = ty + i * 34;
+		if (ly > -40 && ly < 1000)
+			Text(96, ly, LABEL, line.c_str(), detailExpanded ? TEXT : MUTED);
+	}
+	Logo(96, 44 - detailScroll.value, false);
+	static const char* const hints[] = { "A", "Play", "B", "Back" };
+	static const char* const more[] = { "A", "Play", "B", "Back", "\xE2\x86\x93", "More" };
+	static const char* const less[] = { "A", "Play", "B", "Back", "\xE2\x86\x91", "Less" };
+	if (lines.size() > 3)
+		HintBar(detailExpanded ? less : more, 3);
+	else
+		HintBar(hints, 2);
+	SetOpacity(1);
+}
+
+// ---- Settings ----
+
+const char* RowName(SettingsRowId row) {
+	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
+		"Record next game", "Decoder benchmark", "Sign out" };
+	return names[row];
+}
+
+std::string RowValue(SettingsRowId row) {
+	char text[48] = "";
+	switch (row) {
+	case ROW_RESOLUTION: return settings.hd ? "1280 \xC3\x97 720" : "960 \xC3\x97 544";
+	case ROW_FPS: _snprintf(text, sizeof(text), "%d fps", settings.fps); break;
+	case ROW_BITRATE: _snprintf(text, sizeof(text), "%d Mbps", settings.maxKbps / 1000); break;
+	case ROW_THREADS: _snprintf(text, sizeof(text), "%d", settings.decodeThreads); break;
+	case ROW_DEBLOCKING: return settings.deblocking ? "On" : "Off";
+	case ROW_RECORD: return settings.record ? "On" : "Off";
+	case ROW_BENCHMARK: return "Run";
+	case ROW_SIGN_OUT: return "Sign out";
+	}
+	text[sizeof(text) - 1] = 0;
+	return text;
+}
+
+const char* RowNote(SettingsRowId row) {
+	static const char* const threadNotes[3] = {
+		"Least delay, but too slow for most games.",
+		"Recommended: one picture of extra delay, fast enough for 960 \xC3\x97 544.",
+		"Two pictures of extra delay, more decoding speed for 1280 \xC3\x97 720.",
+	};
+	switch (row) {
+	case ROW_RESOLUTION:
+		return settings.hd ? "Sharper picture, but the console takes longer to decode each frame. Busy scenes can stutter."
+			: "Smoother: 43% fewer pixels for the console to decode, scaled up by the GPU.";
+	case ROW_FPS:
+		return settings.fps == 60 ? "Experimental: the console can't decode 60 frames a second fast enough yet."
+			: "Recommended for Xbox 360.";
+	case ROW_BITRATE: return "Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
+	case ROW_DEBLOCKING:
+		return settings.deblocking ? "Smooths the edges between blocks. Costs some decoding time."
+			: "Faster decoding, but a blockier picture.";
+	case ROW_THREADS: return threadNotes[settings.decodeThreads - 1];
+	case ROW_RECORD: return "Saves the first 20 seconds of the next game's video for the decoder benchmark, then turns off.";
+	case ROW_BENCHMARK: return "Times the decoder on the recorded clip. Takes about a minute.";
+	case ROW_SIGN_OUT: return "Forget this console's GeForce NOW login. You'll sign in again with a code.";
+	}
+	return "";
+}
+
+const char* RowTip(SettingsRowId row) {
+	if (row == ROW_RESOLUTION)
+		return "Tip: 960 \xC3\x97 544 plays smoothest on Xbox 360";
+	if (row == ROW_THREADS)
+		return "Tip: 3 threads help at 1280 \xC3\x97 720";
+	return nullptr;
+}
+
+const char* CategoryNote(int category) {
+	static const char* const notes[3] = {
+		"Picture size, frame rate and how much bandwidth the stream may use.",
+		"How the Xbox 360 decodes the video: speed against picture quality.",
+		"Your GeForce NOW login on this console.",
+	};
+	return notes[category];
+}
+
+void SettingsRow(SettingsRowId row, float y, bool on) {
+	const float x = 456, w = 800;
+	Rect(x, y, w, 64, SURFACE, 10);
+	if (on)
+		Shape(Box(x, y, w, 64, 0x00000000, 10).Outline(2, ACCENT));
+	Text(x + 24, y + 17, LABEL, RowName(row), row == ROW_SIGN_OUT ? DANGER : TEXT);
+	std::string value = RowValue(row);
+	if (row == ROW_DEBLOCKING || row == ROW_RECORD) {
+		Toggle(x + w - 88, y + 18, row == ROW_DEBLOCKING ? settings.deblocking : settings.record);
+	} else if (row == ROW_BENCHMARK) {
+		Shape(Box(x + w - 124, y + 14, 100, 36, 0x00000000, 8).Outline(2, ACCENT));
+		TextMiddle(x + w - 124, y + 32, 100, LABEL_BOLD, "Run", ACCENT);
+	} else if (row == ROW_SIGN_OUT) {
+		TextRight(x + w - 24, y + 17, LABEL, "Press A", on ? TEXT : MUTED);
+	} else {
+		std::string text = on ? "\xE2\x80\xB9   " + value + "   \xE2\x80\xBA" : value;
+		TextRight(x + w - 24, y + 17, LABEL_BOLD, text.c_str(), on ? ACCENT : MUTED);
+	}
 }
 
 void DrawSettings() {
-	Text(20, 40, "Settings", TEXT, 2);
-	char values[SETTINGS_ROWS][64];
-	const char* names[SETTINGS_ROWS] = { "Resolution", "Deblocking", "Max bitrate", "Sign out" };
-	const char* notes[SETTINGS_ROWS] = {
-		settings.hd ? "Sharper, but the console decodes it slower" : "Smoother: 43% fewer pixels to decode",
-		settings.deblocking ? "Smooths block edges, costs decode time" : "Faster decoding, blocky picture",
-		"Lower helps on Wi-Fi or a busy connection: blurrier, but smoother",
-		"Forget this console's GeForce NOW login",
-	};
-	_snprintf(values[0], 64, "< %s >", settings.hd ? "1280x720" : "960x544");
-	_snprintf(values[1], 64, "< %s >", settings.deblocking ? "On" : "Off");
-	_snprintf(values[2], 64, "< %d Mbps >", settings.maxKbps / 1000);
-	_snprintf(values[3], 64, "Press A");
+	bool inRows = focus == FOCUS_ROWS;
+	Text(96, 140, H1, "Settings", TEXT);
+	Text(98, 216, LABEL, inRows ? "Changes apply to the next game you start" : "Choose a category, then press A",
+		MUTED);
+	// Categories, the highlight sliding between them
+	categoryY.To(320 + settingsCategory * 72.0f, 20);
+	bool categoriesFocused = focus == FOCUS_CATEGORIES;
+	Shape(Box(96, categoryY.value, 300, 56, SURFACE2, 10).Outline(categoriesFocused ? 2.0f : 0.0f, ACCENT));
+	Rect(96, categoryY.value + 12, 4, 32, ACCENT, 2);
+	for (int i = 0; i < 3; i++) {
+		bool on = i == settingsCategory;
+		Text(124, 320 + i * 72.0f + 13, on ? LABEL_BOLD : LABEL, CATEGORIES[i], on ? TEXT : MUTED);
+	}
+
+	// The category's rows; the developer ones in a box of their own. Dimmed until the category is open.
+	SetOpacity(inRows ? 1.0f : 0.55f);
+	float y = 320;
+	static const char* const headers[3] = { "STREAM", "DECODER", "ACCOUNT" };
+	Text(456, y, CAPS, headers[settingsCategory], DIM, 3);
+	y += 34;
+	bool developerStarted = false;
 	for (int i = 0; i < SETTINGS_ROWS; i++) {
-		int y = 70 + i * 44;
-		bool on = i == settingsRow;
-		if (on)
-			Fill(14, y - 4, CANVAS_W - 28, 40, CODE_BG);
-		Text(24, y, names[i], on ? ACCENT : TEXT, 2);
-		Text(300, y, values[i], on ? ACCENT : TEXT, 2);
-		Text(24, y + 20, notes[i], DIM, 1);
-	}
-	Text(12, CANVAS_H - 14, "Up/Down: choose   Left/Right: change   B: back (saves)   Changes apply to the next game", DIM, 1);
-}
-
-void DrawGameList() {
-	const std::vector<Game>* list = lists[tab];
-	char label[64];
-	_snprintf(label, sizeof(label), "Library (%u)", lists[0] ? (unsigned)lists[0]->size() : 0);
-	label[sizeof(label) - 1] = 0;
-	int x = Text(20, 38, label, tab == 0 ? ACCENT : DIM, 2);
-	x = Text(x + 24, 38, "All games", tab == 1 ? ACCENT : DIM, 2);
-	Fill(20, 56, CANVAS_W - 40, 1, CODE_BG);
-	if (!list || list->empty()) {
-		Text(24, LIST_TOP + 8, tab == 0 ? "No games in your library yet. Press RB for all games." : "No games found.", DIM, 1);
-	} else {
-		int& sel = selected[tab];
-		int& first = top[tab];
-		if (sel >= (int)list->size())
-			sel = (int)list->size() - 1;
-		if (sel < first)
-			first = sel;
-		if (sel >= first + LIST_ROWS)
-			first = sel - LIST_ROWS + 1;
-		for (int row = 0; row < LIST_ROWS && first + row < (int)list->size(); row++) {
-			const Game& game = (*list)[first + row];
-			int y = LIST_TOP + row * ROW_HEIGHT;
-			bool on = first + row == sel;
-			if (on)
-				Fill(14, y - 3, CANVAS_W - 28, ROW_HEIGHT, ACCENT);
-			Text(20, y, Fit(game.title, TITLE_CHARS).c_str(), on ? SELECTED_TEXT : TEXT, 2);
-			Text(CANVAS_W - 20 - 6 * (int)game.store.size(), y + 4, game.store.c_str(), on ? SELECTED_TEXT : DIM, 1);
+		SettingsRowId row = SETTINGS_ROW_IDS[i];
+		if (CategoryOf(row) != settingsCategory)
+			continue;
+		if (DeveloperRow(row) && !developerStarted) {
+			developerStarted = true;
+			y += 12;
+			int developerRows = 0;
+			for (int j = 0; j < SETTINGS_ROWS; j++)
+				developerRows += DeveloperRow(SETTINGS_ROW_IDS[j]) ? 1 : 0;
+			Shape(Box(444, y, 824, developerRows * 76.0f + 62, 0x00000000, 14).Outline(2, Alpha(WARN, 0.7f)));
+			Text(468, y + 14, CAPS, "DEVELOPER", WARN, 3);
+			Rect(610, y + 10, 196, 26, 0xFF3A2A10, 13);
+			TextMiddle(610, y + 23, 196, CHIP, "Debug builds only", WARN);
+			y += 52;
 		}
-		char position[32];
-		_snprintf(position, sizeof(position), "%d / %u", sel + 1, (unsigned)list->size());
-		position[sizeof(position) - 1] = 0;
-		Text(CANVAS_W - 20 - 6 * (int)strlen(position), 42, position, DIM, 1);
+		SettingsRow(row, y, inRows && i == settingsRow);
+		y += 76;
 	}
-	Text(12, CANVAS_H - 14, "A: play   LB/RB: library / all games   LT/RT: page   Y: settings   Back: quit", DIM, 1);
+	SetOpacity(1);
+
+	// What the selected row, or the category, is about
+	const float px = 1300, pw = 524;
+	Shape(Box(px, 320, pw, 600, SURFACE, 16).Outline(2, LINE));
+	if (inRows) {
+		SettingsRowId current = SETTINGS_ROW_IDS[settingsRow];
+		std::string eyebrow = RowName(current);
+		for (size_t i = 0; i < eyebrow.size(); i++)
+			eyebrow[i] = (char)toupper((unsigned char)eyebrow[i]);
+		Text(px + 36, 356, CAPS, eyebrow.c_str(), ACCENT, 3);
+		Text(px + 36, 386, TITLE, RowValue(current).c_str(), current == ROW_SIGN_OUT ? DANGER : TEXT);
+		TextWrapped(px + 36, 460, pw - 72, LABEL, RowNote(current), MUTED, 32);
+		const char* tip = RowTip(current);
+		if (tip) {
+			Rect(px + 36, 840, pw - 72, 52, ACCENT_BG, 10);
+			Text(px + 56, 852, BODY, tip, ACCENT);
+		}
+	} else {
+		Text(px + 36, 356, CAPS, "CATEGORY", ACCENT, 3);
+		Text(px + 36, 386, TITLE, CATEGORIES[settingsCategory], TEXT);
+		TextWrapped(px + 36, 460, pw - 72, LABEL, CategoryNote(settingsCategory), MUTED, 32);
+	}
 }
 
-void DrawCanvas() {
-	Fill(0, 0, CANVAS_W, CANVAS_H, BACKGROUND);
-	Text(12, 10, "gfn360", ACCENT, 2);
-	Text(92, 14, "GeForce NOW for Xbox 360", DIM, 1);
-	if (menuActive) {
-		if (settingsOpen)
-			DrawSettings();
-		else
-			DrawGameList();
-		return;
+// ---- The browsing screen ----
+
+void DrawBrowse() {
+	Background(tab == TAB_SETTINGS ? -300.0f : 1100.0f, -500);
+	contentFade.To(1, 12);
+	SetOpacity(contentFade.value);
+	if (tab == TAB_HOME)
+		DrawHome();
+	else if (tab == TAB_SETTINGS)
+		DrawSettings();
+	else if (lists[tab == TAB_LIBRARY ? 0 : 1])
+		DrawGrid(tab == TAB_LIBRARY ? 0 : 1);
+	SetOpacity(1);
+	TopBar();
+	if (tab == TAB_LIBRARY || tab == TAB_ALL)
+		SearchKeyboard();
+
+	switch (focus) {
+	case FOCUS_TABS: {
+		static const char* const hints[] = { "A", "Open", "LB", "Tabs", "Y", "Search", "BACK", "Quit" };
+		HintBar(hints, 4);
+		break;
 	}
-
-	EnterCriticalSection(&stateLock);
-	char statusCopy[160], urlCopy[200], codeCopy[32];
-	strcpy(statusCopy, status);
-	strcpy(urlCopy, codeUrl);
-	strcpy(codeCopy, code);
-	LeaveCriticalSection(&stateLock);
-
-	Text(12, 34, statusCopy, TEXT, 1);
-	int logTop = 50;
-	if (codeCopy[0]) {
-		Fill(12, 48, CANVAS_W - 24, 78, CODE_BG);
-		Text(20, 54, "Sign in on your phone or PC:", DIM, 1);
-		Text(20, 66, urlCopy, TEXT, 1);
-		Text(20, 80, "Code:", DIM, 1);
-		Text(20, 92, codeCopy, ACCENT, 4);
-		logTop = 134;
+	case FOCUS_SEARCH: {
+		static const char* const hints[] = { "A", "Type", "B", "Clear", "LB", "Tabs", "BACK", "Quit" };
+		HintBar(hints, 4);
+		break;
 	}
+	case FOCUS_KEYBOARD: {
+		static const char* const hints[] = { "A", "Type", "X", "Delete", "Y", "Space", "B", "Done" };
+		HintBar(hints, 4);
+		break;
+	}
+	case FOCUS_CATEGORIES: {
+		static const char* const hints[] = { "A", "Open", "B", "Back" };
+		HintBar(hints, 2);
+		break;
+	}
+	case FOCUS_ROWS: {
+		static const char* const hints[] = { "A", "Change", "B", "Back & save" };
+		HintBar(hints, 2);
+		break;
+	}
+	default: {
+		char position[32] = "";
+		if (tab == TAB_LIBRARY || tab == TAB_ALL) {
+			int i = tab == TAB_LIBRARY ? 0 : 1;
+			int count = lists[i] ? (int)Matches(i).size() : 0;
+			_snprintf(position, sizeof(position), "%d / %d", count ? selected[i] + 1 : 0, count);
+			position[sizeof(position) - 1] = 0;
+		}
+		static const char* const hints[] = { "A", "Open", "Y", "Search", "LB", "Tabs", "LT", "Page", "BACK", "Quit" };
+		HintBar(hints, tab == TAB_HOME ? 3 : 5, position);
+		break;
+	}
+	}
+	quitFade.To(focus == FOCUS_QUIT ? 1.0f : 0.0f, 16);
+	if (quitFade.value > 0.01f)
+		Dialog("Quit XenonNow?", "You'll go back to the Xbox dashboard. You stay signed in for next time.", "Stay",
+			"Quit", quitRow, quitFade.value, false);
+}
 
+// ---- Sign-in and status ----
+
+void DrawSignIn(const char* url, const char* userCode, const char* line) {
+	Background(560, -420);
+	Shape(Box(1300, 700, 700, 700, Alpha(0xFF1F8A6A, 0.2f), 350).Soft(300));
+	Logo((1920 - LogoWidth(true)) / 2, 150, true);
+	const float cx = 460, cw = 1000, cy = 320;
+	Shape(Box(cx, cy, cw, 560, SURFACE, 20).Outline(2, LINE));
+	Text(cx + 64, cy + 60, TITLE, "Sign in on your phone or PC", TEXT);
+	float end = Text(cx + 64, cy + 140, LABEL, "1   Go to", MUTED);
+	Text(end + 16, cy + 140, LABEL_BOLD, url, TEXT);
+	Text(cx + 64, cy + 196, LABEL, "2   Enter this code", MUTED);
+	float x = cx + 64;
+	for (const char* p = userCode; *p; p++) {
+		if (*p == '-' || *p == ' ') {
+			Rect(x + 22, cy + 300, 24, 6, DIM, 3);
+			x += 78;
+			continue;
+		}
+		char ch[2] = { *p, 0 };
+		Shape(Box(x, cy + 250, 66, 96, SURFACE2, 10).Outline(2, LINE));
+		TextMiddle(x, cy + 298, 66, CODE, ch, ACCENT);
+		x += 78;
+	}
+	Text(cx + 64, cy + 386, LABEL, "3   Sign in with your NVIDIA account", MUTED);
+	Spinner(cx + 80, cy + 476, 14);
+	Text(cx + 112, cy + 465, BODY, line, MUTED);
+	static const char* const hints[] = { "BACK", "Quit" };
+	HintBar(hints, 1);
+}
+
+void DrawStatus(const char* line) {
+	Background(560, -420);
+	Logo((1920 - LogoWidth(true)) / 2, 300, true);
+	std::string text = Fit(H2, line, 1500);
+	float w = TextWidth(H2, text.c_str());
+	bool waiting = !g_relaunch && !strstr(line, "Press");
+	if (waiting) {
+		Spinner((1920 - w) / 2 - 10, 486, 14);
+		Text((1920 - w) / 2 + 22, 468, H2, text.c_str(), TEXT);
+	} else {
+		Text((1920 - w) / 2, 468, H2, text.c_str(), TEXT);
+	}
+#if GFN_DEVELOPER_OPTIONS
+	// The log, for debugging
 	char lines[LOG_LINES][LOG_LINE_LENGTH];
-	int maxLines = (CANVAS_H - 20 - logTop) / 9;
-	int count = LogCopyLines(lines, maxLines < LOG_LINES ? maxLines : LOG_LINES);
-	for (int i = 0; i < count; i++) {
-		lines[i][104] = 0;   // the canvas fits 104 characters
-		Text(12, logTop + i * 9, lines[i], DIM, 1);
+	int count = LogCopyLines(lines, 14 < LOG_LINES ? 14 : LOG_LINES);
+	for (int i = 0; i < count; i++)
+		Text(96, 600 + i * 26.0f, SMALL, Fit(SMALL, lines[i], 1728).c_str(), DIM);
+#endif
+	if (g_relaunch && strstr(line, "Press A")) {
+		static const char* const hints[] = { "A", "Game list", "BACK", "Quit" };
+		HintBar(hints, 2);
+	} else {
+		static const char* const hints[] = { "BACK", "Quit" };
+		HintBar(hints, 1);
 	}
-	Text(12, CANVAS_H - 14, "Back: quit", DIM, 1);
 }
 
-const DWORD PANEL = 0xE8101418, CLEAR = 0x00000000, KEY_BG = 0xE81E252C;
+// ---- Over the stream ----
 
 // Cursor mode's controls show for a few seconds after it's turned on
 bool CursorHint(const OverlayView& view) {
 	return view.cursor && !view.keyboard && !view.menu && Ms() - view.cursorOnAt < 5000;
 }
 
-void DrawOverlay(const OverlayView& view) {
-	Fill(0, 0, CANVAS_W, CANVAS_H, CLEAR);
-	if (view.keyboard) {
-		const int cell = 50, rowHeight = 22, left = (CANVAS_W - KEYBOARD_COLUMNS * cell) / 2;
-		int topY = CANVAS_H - 16 - KEYBOARD_ROWS * rowHeight - 14;
-		Fill(left - 8, topY - 8, KEYBOARD_COLUMNS * cell + 16, KEYBOARD_ROWS * rowHeight + 30, PANEL);
-		for (int row = 0; row < KEYBOARD_ROWS; row++)
-			for (int column = 0; column < KEYBOARD_COLUMNS; column++) {
-				const char* label = OverlayKeyLabel(row, column, view.shift);
-				bool on = row == view.keyRow && column == view.keyColumn;
-				int x = left + column * cell, y = topY + row * rowHeight;
-				bool shiftKey = row == KEYBOARD_SPECIAL_ROW && column == 0 && view.shift;
-				Fill(x + 1, y, cell - 2, rowHeight - 2, on ? ACCENT : shiftKey ? DIM : KEY_BG);
-				int scale = strlen(label) > 1 ? 1 : 2;
-				int textWidth = 6 * scale * (int)strlen(label);
-				Text(x + (cell - textWidth) / 2, y + (rowHeight - 2 - 7 * scale) / 2, label, on ? SELECTED_TEXT : TEXT,
-					scale);
-			}
-		Text(left, topY + KEYBOARD_ROWS * rowHeight + 6,
-			"A: type  X: backspace  Y: space  LB: shift  RB: enter  B: close", DIM, 1);
-	}
-	if (CursorHint(view)) {
-		{
-			const char* hint = "Cursor  A: click  B: right click  X: middle  Y: keyboard  Back+Start: menu";
-			Fill(0, CANVAS_H - 13, 12 + 6 * (int)strlen(hint), 13, 0xA0101418);
-			Text(6, CANVAS_H - 10, hint, TEXT, 1);
-		}
-	}
-	if (view.menu) {
-		const int w = 280, h = 40 + MENU_ROWS * 24 + 18, x = (CANVAS_W - w) / 2, y = (CANVAS_H - h) / 2;
-		Fill(x, y, w, h, PANEL);
-		Text(x + 12, y + 10, "gfn360", ACCENT, 2);
-		for (int row = 0; row < MENU_ROWS; row++) {
-			int rowY = y + 36 + row * 24;
-			bool on = row == view.menuRow;
-			if (on)
-				Fill(x + 6, rowY - 4, w - 12, 22, ACCENT);
-			Text(x + 14, rowY, OverlayMenuLabel(row, view), on ? SELECTED_TEXT : TEXT, 2);
-		}
-		Text(x + 12, y + h - 14, "A: choose   B: back to game", DIM, 1);
-	}
+DWORD videoSince;    // when this stream's first picture was shown, for the start tip
+const DWORD TIP_MS = 8000;
+Anim menuSlide, menuRowY, exitFade, overlayKeyX, overlayKeyY;
+
+bool StartTip(const OverlayView& view) {
+	return videoSince && Ms() - videoSince < TIP_MS && !view.menu && !view.keyboard && !view.confirmExit;
 }
+
+void DrawMenu(const OverlayView& view) {
+	menuSlide.To(view.menu ? 0.0f : 1.0f, 18);
+	if (menuSlide.value > 0.99f)
+		return;
+	float slide = menuSlide.value;
+	SetOpacity(1 - slide);
+	Rect(0, 0, 1920, 1080, 0x8C000000);
+	float dx = -slide * 560;
+	Rect(dx, 0, 560, 1080, Alpha(SURFACE, 0.96f));
+	Mark(dx + 72, 72, 44);
+	char title[128];
+	EnterCriticalSection(&stateLock);
+	strcpy(title, playingTitle);
+	DWORD since = playingSince;
+	LeaveCriticalSection(&stateLock);
+	Text(dx + 72, 150, TITLE, Fit(TITLE, title[0] ? title : "In game", 440).c_str(), TEXT);
+	char playing[64];
+	_snprintf(playing, sizeof(playing), "Playing for %u min", since ? (Ms() - since) / 60000 : 0);
+	playing[sizeof(playing) - 1] = 0;
+	Text(dx + 74, 206, BODY, playing, MUTED);
+	static const char* const notes[MENU_ROWS] = { "Close this menu", "Left stick moves, A/B/X click",
+		"Type with the on-screen keyboard", "End the session and return to your games" };
+	menuRowY.To(290 + view.menuRow * 110.0f, 22);
+	Shape(Box(dx + 48, menuRowY.value, 464, 92, SURFACE2, 12).Outline(2, ACCENT));
+	for (int row = 0; row < MENU_ROWS; row++) {
+		float y = 290 + row * 110.0f;
+		bool on = row == view.menuRow;
+		Text(dx + 80, y + 18, LABEL_BOLD, OverlayMenuLabel(row, view), row == 3 ? DANGER : TEXT);
+		Text(dx + 80, y + 54, SMALL, notes[row], on && row != 3 ? ACCENT : MUTED);
+		if (row == 1)
+			Toggle(dx + 432, y + 32, view.cursor);
+	}
+	Text(dx + 72, 950, SMALL, "Hold BACK + START for 3 seconds to force quit", DIM);
+	float x = Hint(dx + 96, 1010, "A", "Select") + 40;
+	Hint(x, 1010, "B", "Back to game");
+	SetOpacity(1);
+}
+
+void DrawExitConfirm(const OverlayView& view) {
+	exitFade.To(view.confirmExit ? 1.0f : 0.0f, 16);
+	if (exitFade.value < 0.01f)
+		return;
+	char title[160], name[128];
+	EnterCriticalSection(&stateLock);
+	strcpy(name, playingTitle);
+	LeaveCriticalSection(&stateLock);
+	_snprintf(title, sizeof(title), "Exit %s?", name[0] ? Fit(TITLE, name, 420).c_str() : "the game");
+	title[sizeof(title) - 1] = 0;
+	Dialog(title, "This ends your session on the cloud PC. Progress the game hasn't saved will be lost.",
+		"Keep playing", "Exit game", view.confirmRow, exitFade.value, true);
+	SetOpacity(exitFade.value);
+	float x = Hint(96, 1010, "A", "Select") + 40;
+	Hint(x, 1010, "B", "Keep playing");
+	SetOpacity(1);
+}
+
+// A backspace key's icon: an arrow-shaped outline with an x in it
+void BackspaceIcon(float cx, float cy, DWORD color) {
+	Line(cx - 22, cy, cx - 10, cy - 13, 2.5f, color, color);
+	Line(cx - 22, cy, cx - 10, cy + 13, 2.5f, color, color);
+	Line(cx - 10, cy - 13, cx + 22, cy - 13, 2.5f, color, color);
+	Line(cx - 10, cy + 13, cx + 22, cy + 13, 2.5f, color, color);
+	Line(cx + 22, cy - 13, cx + 22, cy + 13, 2.5f, color, color);
+	Line(cx, cy - 6, cx + 12, cy + 6, 2.5f, color, color);
+	Line(cx + 12, cy - 6, cx, cy + 6, 2.5f, color, color);
+}
+
+bool HeldKey(const char* label, const OverlayView& view) {
+	return (!strcmp(label, "Shift") && view.shift) || (!strcmp(label, "Ctrl") && view.ctrl) ||
+		(!strcmp(label, "Alt") && view.alt);
+}
+
+void DrawKeyboard(const OverlayView& view) {
+	const float cell = 116, rowHeight = 64, gap = 8, split = 20;
+	const float width = KEYBOARD_COLUMNS * cell, left = (1920 - width) / 2;
+	const float top = 1080 - 72 - KEYBOARD_ROWS * rowHeight - split - 64;
+	Shape(Box(left - 28, top - 18, width + 56, KEYBOARD_ROWS * rowHeight + split + 100, 0x80000000, 22).Soft(50));
+	Shape(Box(left - 28, top - 28, width + 56, KEYBOARD_ROWS * rowHeight + split + 100, Alpha(SURFACE, 0.96f), 22)
+		.Outline(2, LINE));
+	overlayKeyX.To(left + view.keyColumn * cell + gap / 2, 26);
+	overlayKeyY.To(top + view.keyRow * rowHeight + (view.keyRow >= KEYBOARD_SPECIAL_ROW ? split : 0), 26);
+	for (int row = 0; row < KEYBOARD_ROWS; row++)
+		for (int column = 0; column < KEYBOARD_COLUMNS; column++) {
+			const char* label = OverlayKeyLabel(row, column, view.shift);
+			bool special = row >= KEYBOARD_SPECIAL_ROW || strlen(label) > 1;
+			bool held = HeldKey(label, view);
+			float x = left + column * cell + gap / 2, y = top + row * rowHeight + (row >= KEYBOARD_SPECIAL_ROW ? split : 0);
+			Shape(Box(x, y, cell - gap, rowHeight - gap, held ? ACCENT_BG : special ? 0xFF1A1D20 : SURFACE2, 10)
+				.Outline(held ? 2.0f : 0.0f, ACCENT));
+		}
+	Rect(overlayKeyX.value, overlayKeyY.value, cell - gap, rowHeight - gap, ACCENT, 10);
+	for (int row = 0; row < KEYBOARD_ROWS; row++)
+		for (int column = 0; column < KEYBOARD_COLUMNS; column++) {
+			const char* label = OverlayKeyLabel(row, column, view.shift);
+			bool on = row == view.keyRow && column == view.keyColumn;
+			bool special = row >= KEYBOARD_SPECIAL_ROW || strlen(label) > 1;
+			bool held = HeldKey(label, view);
+			float x = left + column * cell + gap / 2, y = top + row * rowHeight + (row >= KEYBOARD_SPECIAL_ROW ? split : 0);
+			DWORD color = on ? ON_ACCENT : held ? ACCENT : special ? MUTED : TEXT;
+			float middle = y + (rowHeight - gap) / 2;
+			bool arrow = (unsigned char)label[0] >= 0x80;
+			if (!strcmp(label, "Backspace"))
+				BackspaceIcon(x + (cell - gap) / 2, middle, color);
+			else
+				TextMiddle(x, middle, cell - gap, arrow || !special ? LABEL_BOLD : BODY, label, color);
+		}
+	float lx = left, ly = top + KEYBOARD_ROWS * rowHeight + split + 6;
+	static const char* const legend[] = { "A", "Type", "X", "Backspace", "Y", "Space", "LB", "Shift", "RB", "Enter",
+		"B", "Close" };
+	for (int i = 0; i < 12; i += 2)
+		lx = Hint(lx, ly, legend[i], legend[i + 1]) + 36;
+}
+
+void DrawCursorHint() {
+	const char* hint = "Cursor   A: click   B: right click   X: middle   Y: keyboard   BACK + START: menu";
+	float w = TextWidth(BODY, hint) + 48;
+	Rect((1920 - w) / 2, 984, w, 48, Alpha(SURFACE, 0.9f), 24);
+	Text((1920 - w) / 2 + 24, 996, BODY, hint, TEXT);
+}
+
+// The start tip: how to open the menu, closing on its own
+void DrawStartTip() {
+	DWORD shown = Ms() - videoSince;
+	float fade = shown < 300 ? shown / 300.0f : shown > TIP_MS - 400 ? (TIP_MS - shown) / 400.0f : 1;
+	SetOpacity(fade);
+	const float w = 600, h = 150, x = (1920 - w) / 2, y = 1080 - 96 - h + (1 - fade) * 30;
+	Shape(Box(x, y + 16, w, h, 0x80000000, 20).Soft(48));
+	Shape(Box(x, y, w, h, Alpha(SURFACE, 0.94f), 20).Outline(2, LINE));
+	Mark(x + 32, y + 32, 40);
+	Text(x + 92, y + 30, H2, "Open the menu anytime", TEXT);
+	Text(x + 92, y + 70, BODY, "Mouse cursor, keyboard or exit game", MUTED);
+	float kx = x + 92, ky = y + 102;
+	Shape(Box(kx, ky, 92, 34, SURFACE2, 17).Outline(2, ACCENT));
+	TextMiddle(kx, ky + 17, 92, KEY, "BACK", TEXT, 1);
+	TextMiddle(kx + 92, ky + 17, 36, LABEL, "+", MUTED);
+	Shape(Box(kx + 128, ky, 92, 34, SURFACE2, 17).Outline(2, ACCENT));
+	TextMiddle(kx + 128, ky + 17, 92, KEY, "START", TEXT, 1);
+	Text(kx + 236, ky + 6, BODY, "press together", MUTED);
+	float left = 1 - (float)shown / TIP_MS;
+	Rect(x + 20, y + h - 6, w - 40, 3, LINE, 2);
+	Rect(x + 20, y + h - 6, (w - 40) * (left > 0 ? left : 0), 3, ACCENT, 2);
+	SetOpacity(1);
+}
+
+// ---- Menu input ----
 
 void FinishMenu(MenuAction action) {
 	menuResult.action = action;
 	if (action == MENU_PLAY) {
-		const Game& game = (*lists[tab])[selected[tab]];
-		menuResult.appId = game.appId;
-		menuResult.title = game.title;
+		menuResult.appId = detailGame.appId;
+		menuResult.title = detailGame.title;
 	}
 	menuActive = false;
 	SetEvent(menuDone);
 }
 
-void SettingsInput(WORD pressed) {
-	if (pressed & XINPUT_GAMEPAD_DPAD_UP)
-		settingsRow = (settingsRow + SETTINGS_ROWS - 1) % SETTINGS_ROWS;
-	if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)
-		settingsRow = (settingsRow + 1) % SETTINGS_ROWS;
-	int step = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-	if ((pressed & XINPUT_GAMEPAD_A) && settingsRow < 2)
-		step = 1;
-	if (step && settingsRow == 0)
-		settings.hd = !settings.hd;
-	if (step && settingsRow == 1)
-		settings.deblocking = !settings.deblocking;
-	if (step && settingsRow == 2) {
-		int at = 0;
-		for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
-			if (BITRATE_CHOICES[i] == settings.maxKbps)
-				at = i;
-		settings.maxKbps = BITRATE_CHOICES[(at + step + BITRATE_CHOICE_COUNT) % BITRATE_CHOICE_COUNT];
+void OpenDetail(const Game& game) {
+	detailGame = game;
+	focus = FOCUS_DETAIL;
+	detailExpanded = false;
+	detailFade.Jump(0);
+	detailScroll.Jump(0);
+	// Already sharp when the picture came early
+	sharpFade.Jump(ImagesGet(CatalogImageUrl(game.hero, SHARP_PICTURE), SHARP_URGENCY) ? 1.0f : 0.0f);
+}
+
+// Changes tab; returns true when the worker has to fetch All games first (only if it failed at the start)
+bool SwitchTab(int to) {
+	to = (to + TABS) % TABS;
+	if (to == tab)
+		return false;
+	tab = to;
+	contentFade.Jump(0);
+	ringAlpha.Jump(0);
+	if (tab == TAB_SETTINGS) {
+		settings = SettingsLoad();
+		settingsRow = 0;
 	}
-	if ((pressed & XINPUT_GAMEPAD_A) && settingsRow == 3) {
-		settingsOpen = false;
+	if (tab == TAB_ALL && !allLoaded) {
+		FinishMenu(MENU_LOAD_ALL);
+		return true;
+	}
+	return false;
+}
+
+void EnterContent() {
+	if (tab == TAB_SETTINGS) {
+		focus = FOCUS_CATEGORIES;
+		return;
+	}
+	if (tab == TAB_LIBRARY || tab == TAB_ALL) {
+		int i = tab == TAB_LIBRARY ? 0 : 1;
+		focus = lists[i] && !Matches(i).empty() ? FOCUS_CONTENT : FOCUS_SEARCH;
+		return;
+	}
+	focus = FOCUS_CONTENT;
+	const Game* games[HOME_MAX];
+	for (int row = 0; row < HOME_ROWS; row++)
+		if (HomeRow(row, games)) {
+			homeRow = row;
+			return;
+		}
+}
+
+void SaveSettings() {
+	if (!SettingsSave(settings))
+		Log("Settings: saving failed");
+}
+
+void TabsInput(WORD pressed) {
+	if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)
+		SwitchTab(tab - 1);
+	else if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT)
+		SwitchTab(tab + 1);
+	else if (pressed & (XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_A))
+		EnterContent();
+}
+
+void SettingsInput(WORD pressed) {
+	if (focus == FOCUS_CATEGORIES) {
+		if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
+			if (settingsCategory == 0)
+				focus = FOCUS_TABS;
+			else
+				settingsCategory--;
+		}
+		if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && settingsCategory < 2)
+			settingsCategory++;
+		if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_DPAD_RIGHT)) {
+			focus = FOCUS_ROWS;
+			for (int i = 0; i < SETTINGS_ROWS; i++)
+				if (CategoryOf(SETTINGS_ROW_IDS[i]) == settingsCategory) {
+					settingsRow = i;
+					break;
+				}
+		}
+		if (pressed & XINPUT_GAMEPAD_B)
+			focus = FOCUS_TABS;
+		return;
+	}
+	// In a category: up and down stay inside it
+	if (pressed & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)) {
+		int step = (pressed & XINPUT_GAMEPAD_DPAD_UP) ? -1 : 1;
+		int i = settingsRow;
+		do {
+			i = (i + step + SETTINGS_ROWS) % SETTINGS_ROWS;
+		} while (CategoryOf(SETTINGS_ROW_IDS[i]) != settingsCategory);
+		settingsRow = i;
+	}
+	SettingsRowId row = SETTINGS_ROW_IDS[settingsRow];
+	int step = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
+	if ((pressed & XINPUT_GAMEPAD_A) && row < ROW_BENCHMARK)
+		step = 1;
+	if (step) {
+		switch (row) {
+		case ROW_RESOLUTION: settings.hd = !settings.hd; break;
+		case ROW_FPS: settings.fps = settings.fps == 60 ? 30 : 60; break;
+		case ROW_BITRATE: {
+			int at = 0;
+			for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
+				if (BITRATE_CHOICES[i] == settings.maxKbps)
+					at = i;
+			settings.maxKbps = BITRATE_CHOICES[(at + step + BITRATE_CHOICE_COUNT) % BITRATE_CHOICE_COUNT];
+			break;
+		}
+		case ROW_DEBLOCKING: settings.deblocking = !settings.deblocking; break;
+		case ROW_THREADS: settings.decodeThreads = (settings.decodeThreads - 1 + step + 3) % 3 + 1; break;
+		case ROW_RECORD: settings.record = !settings.record; break;
+		default: break;
+		}
+	}
+	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_BENCHMARK) {
+		SaveSettings();
+		focus = FOCUS_CATEGORIES;
+		FinishMenu(MENU_BENCHMARK);
+		return;
+	}
+	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_SIGN_OUT) {
+		focus = FOCUS_CATEGORIES;
 		FinishMenu(MENU_SIGN_OUT);
 		return;
 	}
-	if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_Y | XINPUT_GAMEPAD_BACK)) {
-		if (!SettingsSave(settings))
-			Log("Settings: saving failed");
-		settingsOpen = false;
+	if (pressed & XINPUT_GAMEPAD_B) {
+		SaveSettings();
+		focus = FOCUS_CATEGORIES;
 	}
 }
 
-void ListInput(WORD pressed) {
-	if (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
-		tab ^= 1;
-		if (tab == 1 && !allLoaded) {
-			FinishMenu(MENU_LOAD_ALL);
-			return;
-		}
-	}
-	const std::vector<Game>* list = lists[tab];
-	int count = list ? (int)list->size() : 0;
-	int& sel = selected[tab];
-	int move = 0;
+void KeyboardInput(int i, WORD pressed) {
 	if (pressed & XINPUT_GAMEPAD_DPAD_UP)
-		move = -1;
+		keyRow = (keyRow + 4) % 5;
 	if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)
-		move = 1;
-	if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)
-		move = -LIST_ROWS;
-	if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT)
-		move = LIST_ROWS;
-	if (count) {
-		if (move == -1 && sel == 0)
-			sel = count - 1;    // wrap around at the ends, but paging stops there
-		else if (move == 1 && sel == count - 1)
-			sel = 0;
+		keyRow = (keyRow + 1) % 5;
+	if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) {
+		if (keyRow == 4)
+			keyColumn = keyColumn < 4 ? 7 : keyColumn < 7 ? 0 : 4;
 		else
-			sel = max(0, min(count - 1, sel + move));
+			keyColumn = (keyColumn + 9) % 10;
+	}
+	if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) {
+		if (keyRow == 4)
+			keyColumn = keyColumn < 4 ? 4 : keyColumn < 7 ? 7 : 0;
+		else
+			keyColumn = (keyColumn + 1) % 10;
+	}
+	bool done = (pressed & XINPUT_GAMEPAD_B) != 0;
+	bool onSpace = keyRow == 4 && keyColumn < 4, onDelete = keyRow == 4 && keyColumn >= 4 && keyColumn < 7;
+	if ((pressed & XINPUT_GAMEPAD_X) || ((pressed & XINPUT_GAMEPAD_A) && onDelete)) {
+		if (!query[i].empty())
+			query[i].erase(query[i].size() - 1);
+	} else if ((pressed & XINPUT_GAMEPAD_Y) || ((pressed & XINPUT_GAMEPAD_A) && onSpace)) {
+		if (!query[i].empty() && query[i].size() < 40)
+			query[i] += ' ';
+	} else if (pressed & XINPUT_GAMEPAD_A) {
+		if (keyRow == 4)
+			done = true;
+		else if (query[i].size() < 40)
+			query[i] += SEARCH_KEYS[keyRow][keyColumn];
+	}
+	if (pressed & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_X | XINPUT_GAMEPAD_Y))
+		selected[i] = 0;
+	if (done)
+		focus = FOCUS_SEARCH;
+}
+
+void GridInput(int i, WORD pressed) {
+	const std::vector<int>& found = Matches(i);
+	int count = (int)found.size();
+	int& sel = selected[i];
+	if (focus == FOCUS_SEARCH) {
+		if (pressed & XINPUT_GAMEPAD_DPAD_UP)
+			focus = FOCUS_TABS;
+		if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && count)
+			focus = FOCUS_CONTENT;
+		if (pressed & XINPUT_GAMEPAD_A)
+			focus = FOCUS_KEYBOARD;
+		return;
+	}
+	if (!count) {
+		focus = FOCUS_SEARCH;
+		return;
+	}
+	if (pressed & XINPUT_GAMEPAD_DPAD_LEFT)
+		sel = sel == 0 ? count - 1 : sel - 1;
+	if (pressed & XINPUT_GAMEPAD_DPAD_RIGHT)
+		sel = sel == count - 1 ? 0 : sel + 1;
+	if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
+		if (sel >= COLUMNS)
+			sel -= COLUMNS;
+		else
+			focus = FOCUS_SEARCH;
+	}
+	if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
+		if (sel + COLUMNS < count)
+			sel += COLUMNS;
+		else if (sel / COLUMNS != (count - 1) / COLUMNS)
+			sel = count - 1;    // the last row is shorter
+	}
+	if (pressed & PAGE_UP)
+		sel = sel >= 2 * COLUMNS ? sel - 2 * COLUMNS : sel % COLUMNS;
+	if (pressed & PAGE_DOWN)
+		sel = sel + 2 * COLUMNS < count ? sel + 2 * COLUMNS : count - 1;
+	if (pressed & XINPUT_GAMEPAD_A)
+		OpenDetail((*lists[i])[found[sel]]);
+}
+
+void HomeInput(WORD pressed) {
+	const Game* games[HOME_MAX];
+	int n = HomeRow(homeRow, games);
+	if (pressed & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN)) {
+		int step = (pressed & XINPUT_GAMEPAD_DPAD_UP) ? -1 : 1;
+		int row = homeRow;
+		const Game* other[HOME_MAX];
+		while (true) {
+			row += step;
+			if (row < 0) {
+				focus = FOCUS_TABS;
+				return;
+			}
+			if (row >= HOME_ROWS)
+				return;
+			if (HomeRow(row, other))
+				break;
+		}
+		homeRow = row;
+		n = HomeRow(homeRow, games);
+	}
+	int& column = homeColumn[homeRow];
+	if (column >= n)
+		column = n ? n - 1 : 0;
+	if ((pressed & XINPUT_GAMEPAD_DPAD_LEFT) && column > 0)
+		column--;
+	if ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) && column + 1 < n)
+		column++;
+	if ((pressed & XINPUT_GAMEPAD_A) && n)
+		OpenDetail(*games[column]);
+}
+
+void BrowseInput(WORD pressed) {
+	if (focus == FOCUS_QUIT) {
+		if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+			quitRow ^= 1;
+		if (pressed & XINPUT_GAMEPAD_A) {
+			focus = quitFrom;
+			if (quitRow == 1)
+				FinishMenu(MENU_QUIT);
+		} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+			focus = quitFrom;
+		}
+		return;
+	}
+	if (focus == FOCUS_DETAIL) {
+		if (pressed & XINPUT_GAMEPAD_A) {
+			FinishMenu(MENU_PLAY);
+		} else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
+			detailExpanded = true;
+		} else if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
+			detailExpanded = false;
+		} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+			if (detailExpanded)
+				detailExpanded = false;
+			else
+				focus = FOCUS_CONTENT;
+		}
+		return;
+	}
+	int i = tab == TAB_LIBRARY ? 0 : 1;
+	if (focus == FOCUS_KEYBOARD) {
+		KeyboardInput(i, pressed);
+		return;
+	}
+	// LB and RB change tabs from anywhere, Y searches, Back asks about quitting
+	if (pressed & (XINPUT_GAMEPAD_LEFT_SHOULDER | XINPUT_GAMEPAD_RIGHT_SHOULDER)) {
+		if (focus == FOCUS_ROWS)
+			SaveSettings();
+		focus = FOCUS_TABS;
+		SwitchTab(tab + ((pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) ? 1 : -1));
+		return;
 	}
 	if (pressed & XINPUT_GAMEPAD_Y) {
-		settings = SettingsLoad();
-		settingsRow = 0;
-		settingsOpen = true;
-	} else if ((pressed & XINPUT_GAMEPAD_A) && count) {
-		FinishMenu(MENU_PLAY);
-	} else if (pressed & XINPUT_GAMEPAD_BACK) {
-		FinishMenu(MENU_QUIT);
+		// The current list's search, or the library's from Home and Settings
+		if (focus == FOCUS_ROWS)
+			SaveSettings();
+		if (tab != TAB_LIBRARY && tab != TAB_ALL && SwitchTab(TAB_LIBRARY))
+			return;
+		focus = FOCUS_KEYBOARD;
+		return;
+	}
+	if ((pressed & XINPUT_GAMEPAD_BACK) && focus != FOCUS_ROWS && focus != FOCUS_CATEGORIES) {
+		quitFrom = focus;
+		quitRow = 0;
+		focus = FOCUS_QUIT;
+		return;
+	}
+	if (focus == FOCUS_TABS) {
+		TabsInput(pressed);
+	} else if (focus == FOCUS_CATEGORIES || focus == FOCUS_ROWS) {
+		SettingsInput(pressed);
+	} else if (tab == TAB_HOME) {
+		HomeInput(pressed);
+	} else if ((tab == TAB_LIBRARY || tab == TAB_ALL) && lists[i]) {
+		if ((pressed & XINPUT_GAMEPAD_B) && focus == FOCUS_SEARCH && !query[i].empty())
+			query[i].clear();
+		else
+			GridInput(i, pressed);
 	}
 }
 
@@ -431,10 +1485,17 @@ bool UiInit() {
 	Direct3D* d3d = Direct3DCreate9(D3D_SDK_VERSION);
 	if (!d3d)
 		return false;
+	// A 1080p back buffer when the console outputs 1080, else 720p; the UI scales from its 1920x1080 layout
+	XVIDEO_MODE mode;
+	XGetVideoMode(&mode);
+	if (mode.fIsHiDef && mode.dwDisplayHeight >= 1080) {
+		backWidth = 1920;
+		backHeight = 1080;
+	}
 	D3DPRESENT_PARAMETERS pp;
 	ZeroMemory(&pp, sizeof(pp));
-	pp.BackBufferWidth = 1280;
-	pp.BackBufferHeight = 720;
+	pp.BackBufferWidth = backWidth;
+	pp.BackBufferHeight = backHeight;
 	pp.BackBufferFormat = D3DFMT_X8R8G8B8;
 	pp.BackBufferCount = 1;
 	pp.MultiSampleType = D3DMULTISAMPLE_NONE;
@@ -442,6 +1503,7 @@ bool UiInit() {
 	pp.PresentationInterval = D3DPRESENT_INTERVAL_ONE;
 	if (FAILED(d3d->CreateDevice(0, D3DDEVTYPE_HAL, nullptr, D3DCREATE_HARDWARE_VERTEXPROCESSING, &pp, &device)))
 		return false;
+	Log("Display: %ux%u output, %dx%d back buffer", mode.dwDisplayWidth, mode.dwDisplayHeight, backWidth, backHeight);
 
 	static const D3DVERTEXELEMENT9 elements[] = {
 		{ 0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
@@ -454,21 +1516,13 @@ bool UiInit() {
 	if (!code || FAILED(device->CreateVertexShader((const DWORD*)code->GetBufferPointer(), &vertexShader)))
 		return false;
 	code->Release();
-	code = Compile(psSource, "ps_3_0");
-	if (!code || FAILED(device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &pixelShader)))
-		return false;
-	code->Release();
-	code = Compile(overlaySource, "ps_3_0");
-	if (!code || FAILED(device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &overlayShader)))
-		return false;
-	code->Release();
 	code = Compile(yuvSource, "ps_3_0");
 	if (!code || FAILED(device->CreatePixelShader((const DWORD*)code->GetBufferPointer(), &yuvShader)))
 		return false;
 	code->Release();
-	for (int i = 0; i < 2; i++)
-		if (FAILED(device->CreateTexture(CANVAS_W, CANVAS_H, 1, 0, D3DFMT_LIN_A8R8G8B8, 0, &textures[i], nullptr)))
-			return false;
+	if (!Draw::Init(device))
+		return false;
+	ImagesInit(device);
 
 	device->SetRenderState(D3DRS_HALFPIXELOFFSET, TRUE);
 	device->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
@@ -539,59 +1593,68 @@ void UiFrame() {
 	DWORD now = Ms();
 	if (lastFrame && videoSet >= 0)
 		VideoNoteRender(now - lastFrame);
+	dt = lastFrame ? (now - lastFrame) / 1000.0f : 1 / 60.0f;
+	if (dt > 0.1f)
+		dt = 0.1f;
 	lastFrame = now;
 	// Textures written now were last drawn two frames ago, wait until the GPU is done with them
 	device->BlockUntilIdle();
+	ImagesFrame();
 	bool video = UploadVideo();
-	D3DTexture* texture = nullptr;
-	OverlayView view = OverlayGetView();
-	bool overlay = video && g_streaming && (view.menu || view.keyboard || CursorHint(view));
-	if (!video || overlay) {
-		if (overlay)
-			DrawOverlay(view);
-		else
-			DrawCanvas();
-		texture = textures[nextTexture];
-		nextTexture ^= 1;
-		D3DLOCKED_RECT locked;
-		if (SUCCEEDED(texture->LockRect(0, &locked, nullptr, 0))) {
-			for (int y = 0; y < CANVAS_H; y++)
-				memcpy((BYTE*)locked.pBits + y * locked.Pitch, canvas + y * CANVAS_W, CANVAS_W * 4);
-			texture->UnlockRect(0);
-		}
-	}
+	if (video && g_streaming && !videoSince)
+		videoSince = now ? now : 1;
+	if (!g_streaming)
+		videoSince = 0;
 
-	Vertex quad[4] = {
-		{ -1, 1, 0, 0 }, { 1, 1, 1, 0 }, { -1, -1, 0, 1 }, { 1, -1, 1, 1 },
-	};
-	device->Clear(0, nullptr, D3DCLEAR_TARGET, video ? 0xFF000000 : BACKGROUND, 1.0f, 0);
-	device->SetVertexDeclaration(declaration);
-	device->SetVertexShader(vertexShader);
+	device->Clear(0, nullptr, D3DCLEAR_TARGET, video ? 0xFF000000 : BG, 1.0f, 0);
 	if (video) {
+		Vertex quad[4] = {
+			{ -1, 1, 0, 0 }, { 1, 1, 1, 0 }, { -1, -1, 0, 1 }, { 1, -1, 1, 1 },
+		};
+		device->SetVertexDeclaration(declaration);
+		device->SetVertexShader(vertexShader);
 		device->SetPixelShader(yuvShader);
 		SetYuvConstants();
 		for (int plane = 0; plane < 3; plane++) {
 			SetSampling(plane, D3DTEXF_LINEAR);
 			device->SetTexture(plane, videoTextures[videoSet][plane]);
 		}
-	} else {
-		// Nearest filtering keeps the font sharp at exactly 2x
-		SetSampling(0, D3DTEXF_POINT);
-		device->SetPixelShader(pixelShader);
-		device->SetTexture(0, texture);
-	}
-	device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex));
-	if (overlay) {
-		// The menu, keyboard and cursor over the picture
-		SetSampling(0, D3DTEXF_POINT);
-		device->SetPixelShader(overlayShader);
-		device->SetTexture(0, texture);
-		device->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-		device->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-		device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
 		device->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, quad, sizeof(Vertex));
-		device->SetRenderState(D3DRS_ALPHABLENDENABLE, FALSE);
+		for (int plane = 1; plane < 3; plane++)
+			device->SetTexture(plane, nullptr);
 	}
+
+	Draw::Begin(backWidth, backHeight);
+	if (video && g_streaming) {
+		OverlayView view = OverlayGetView();
+		DrawMenu(view);
+		if (view.keyboard)
+			DrawKeyboard(view);
+		DrawExitConfirm(view);
+		if (CursorHint(view))
+			DrawCursorHint();
+		if (StartTip(view))
+			DrawStartTip();
+	} else if (!video) {
+		if (menuActive) {
+			if (focus == FOCUS_DETAIL)
+				DrawDetail();
+			else
+				DrawBrowse();
+		} else {
+			char statusCopy[160], urlCopy[200], codeCopy[32];
+			EnterCriticalSection(&stateLock);
+			strcpy(statusCopy, status);
+			strcpy(urlCopy, codeUrl);
+			strcpy(codeCopy, code);
+			LeaveCriticalSection(&stateLock);
+			if (codeCopy[0])
+				DrawSignIn(urlCopy, codeCopy, statusCopy);
+			else
+				DrawStatus(statusCopy);
+		}
+	}
+	Draw::End();
 	device->Present(nullptr, nullptr, nullptr, nullptr);
 }
 
@@ -599,6 +1662,14 @@ void UiSetStatus(const char* text) {
 	EnterCriticalSection(&stateLock);
 	strncpy(status, text, sizeof(status) - 1);
 	status[sizeof(status) - 1] = 0;
+	LeaveCriticalSection(&stateLock);
+}
+
+void UiSetPlaying(const char* title) {
+	EnterCriticalSection(&stateLock);
+	strncpy(playingTitle, title, sizeof(playingTitle) - 1);
+	playingTitle[sizeof(playingTitle) - 1] = 0;
+	playingSince = Ms();
 	LeaveCriticalSection(&stateLock);
 }
 
@@ -624,18 +1695,19 @@ MenuResult UiChooseGame(const std::vector<Game>* library, const std::vector<Game
 	allLoaded = loaded;
 	MenuResult result;
 	// An empty library opens on all games
-	if (tab == 0 && library && library->empty()) {
-		tab = 1;
+	if (tab == TAB_LIBRARY && library && library->empty()) {
+		tab = TAB_ALL;
 		if (!loaded) {
 			result.action = MENU_LOAD_ALL;
 			return result;
 		}
 	}
-	settingsOpen = false;
 	menuResult = MenuResult();
 	ResetEvent(menuDone);
 	menuActive = true;
 	WaitForSingleObject(menuDone, INFINITE);
+	// The image loader may be mid-download; the network is the worker's again after it
+	ImagesWaitIdle();
 	return menuResult;
 }
 
@@ -644,21 +1716,21 @@ bool UiMenuActive() {
 }
 
 void UiInput(const XINPUT_GAMEPAD& pad) {
-	// The left stick and triggers act as the d-pad and page keys
+	// The left stick acts as the d-pad, the triggers page
 	WORD buttons = pad.wButtons;
 	const SHORT dead = 16000;
 	if (pad.sThumbLY > dead)
 		buttons |= XINPUT_GAMEPAD_DPAD_UP;
 	if (pad.sThumbLY < -dead)
 		buttons |= XINPUT_GAMEPAD_DPAD_DOWN;
-	if (pad.sThumbLX > dead && settingsOpen)
+	if (pad.sThumbLX > dead)
 		buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
-	if (pad.sThumbLX < -dead && settingsOpen)
+	if (pad.sThumbLX < -dead)
 		buttons |= XINPUT_GAMEPAD_DPAD_LEFT;
 	if (pad.bLeftTrigger > 128)
-		buttons |= XINPUT_GAMEPAD_DPAD_LEFT;
+		buttons |= PAGE_UP;
 	if (pad.bRightTrigger > 128)
-		buttons |= XINPUT_GAMEPAD_DPAD_RIGHT;
+		buttons |= PAGE_DOWN;
 	DWORD now = Ms();
 	WORD pressed = buttons & ~lastButtons;
 	if (buttons != lastButtons) {
@@ -666,14 +1738,11 @@ void UiInput(const XINPUT_GAMEPAD& pad) {
 	} else if (buttons && now - pressedAt >= REPEAT_DELAY_MS && now - repeatedAt >= REPEAT_MS) {
 		// Only movement repeats
 		pressed = buttons & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT |
-			XINPUT_GAMEPAD_DPAD_RIGHT);
+			XINPUT_GAMEPAD_DPAD_RIGHT | PAGE_UP | PAGE_DOWN);
 		repeatedAt = now;
 	}
 	lastButtons = buttons;
 	if (!menuActive || !pressed)
 		return;
-	if (settingsOpen)
-		SettingsInput(pressed);
-	else
-		ListInput(pressed);
+	BrowseInput(pressed);
 }

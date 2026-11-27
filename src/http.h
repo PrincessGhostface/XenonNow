@@ -2,6 +2,12 @@
 #include <string>
 #include <vector>
 
+// Before any thread makes requests
+void HttpInit();
+// For TLS connections of one's own (the image loader keeps one open): held while using it
+void HttpLock();
+void HttpUnlock();
+
 struct HttpResponse {
 	int status;
 	std::string body;

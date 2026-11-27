@@ -21,12 +21,17 @@ HRESULT DmGetThreadContext(DWORD, PVOID) { return E_FAIL; }
 HRESULT DmSetThreadContext(DWORD, PVOID) { return E_FAIL; }
 }
 
+// tools/xbmc360-pthreads-affinity.patch: which hardware thread the next pthread goes to
+extern "C" volatile long gfn_pthread_next;
+
 namespace {
 
 // FFmpeg's frame threads, one on each hardware thread of the third core (see tools/xbmc360-pthreads-affinity.patch).
-// Frame threads hand each picture out one packet late, a frame of delay; game:\decodethreads.txt containing 1 decodes
-// on a single thread instead, on the third core.
+// Frame threads hand each picture out one packet late, a frame of delay; the Decoder threads setting at 1 decodes
+// on a single thread instead, on the third core, and 3 adds a thread on hardware thread 3: another frame of delay, but
+// more pictures per second for 720p.
 const int DECODE_THREADS = 2;
+const int MAX_DECODE_THREADS = 3;
 int decodeThreads;
 // About a quarter second at 30 fps: a slow keyframe must not push the next pictures out
 const size_t MAX_QUEUE = 8;
@@ -71,7 +76,7 @@ unsigned int pictureNumber;
 AVCodecContext* context;
 AVFrame* picture;
 
-// Recorder: with game:\record.txt next to default.xex, the first access units from a keyframe on are kept in memory
+// Recorder: with the Record setting on, the first access units from a keyframe on are kept in memory
 // as [length, 4 bytes big endian][Annex B data] and written to game:\record.avc once complete. The benchmark
 // decodes that file.
 const unsigned int RECORD_UNITS = 600;    // 20 seconds at 30 fps
@@ -245,6 +250,7 @@ volatile bool openOk;
 
 DWORD WINAPI DecodeThread(LPVOID codec) {
 	// FFmpeg starts its frame threads here, so they begin on this hardware thread and not on the network one
+	gfn_pthread_next = 0;    // the decoder threads start on hardware thread 4
 	openOk = avcodec_open2(context, (AVCodec*)codec, nullptr) >= 0;
 	SetEvent(opened);
 	if (!openOk)
@@ -295,7 +301,7 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 }  // namespace
 
 extern "C" int ff_h264_never_reorder;
-// vmx/h264qpel_vmx.c: VMX128 motion compensation, on unless game:\novmx.txt exists
+// vmx/h264qpel_vmx.c: VMX128 decoder functions, always on outside the benchmark
 extern "C" int ff_gfn_use_vmx;
 extern "C" int ff_h264qpel_vmx_selftest(void);
 extern "C" int ff_h264chroma_vmx_selftest(void);
@@ -342,6 +348,7 @@ AVCodecContext* OpenBenchDecoder(int threads) {
 	c->thread_count = threads;
 	c->thread_type = threads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
 	c->flags2 |= CODEC_FLAG2_FAST;
+	gfn_pthread_next = 0;
 	if (avcodec_open2(c, codec, nullptr) < 0)
 		return nullptr;
 	return c;
@@ -410,12 +417,12 @@ DWORD WINAPI RunBenchPass(LPVOID parameter) {
 
 }  // namespace
 
-void VideoBenchmark() {
+std::string VideoBenchmark() {
 	InitializeOnce();
 	std::string file;
 	if (!ReadFileString(RECORD_PATH, file) || file.size() < 8) {
-		Log("Bench: no %s, record one first (record.txt next to default.xex, then play)", RECORD_PATH);
-		return;
+		Log("Bench: no %s, record one first (turn on Record in Settings, then play)", RECORD_PATH);
+		return "No recording yet: turn on Record in Settings and play a game first";
 	}
 	std::vector<std::string> units;
 	size_t at = 0;
@@ -435,13 +442,16 @@ void VideoBenchmark() {
 	Log("Bench: VMX chroma motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	failures = ff_h264deblock_vmx_selftest();
 	Log("Bench: VMX deblocking self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
-	// Plain C and VMX on one thread (the third core, as decodethreads.txt runs it), VMX without deblocking to show what
-	// the filter costs, then VMX on two threads the way a stream runs them. The same checksum means the same pictures.
-	int threads[4] = { 1, 1, 1, 2 };
-	int vmx[4] = { 0, 1, 1, 1 };
-	bool deblock[4] = { true, true, false, true };
+	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), VMX without deblocking to show what
+	// the filter costs, then VMX on two threads the way a stream runs them and on three. The same checksum means the same
+	// pictures.
+	int threads[5] = { 1, 1, 1, 2, 3 };
+	int vmx[5] = { 0, 1, 1, 1, 1 };
+	bool deblock[5] = { true, true, false, true, true };
+	static const char* const names[5] = { "C", "VMX", "no deblock", "2 threads", "3 threads" };
+	std::string summary = "ms per picture:";
 	int saved = ff_gfn_use_vmx;
-	for (int i = 0; i < 4; i++) {
+	for (int i = 0; i < 5; i++) {
 		BenchPass pass;
 		memset(&pass, 0, sizeof(pass));
 		pass.units = &units;
@@ -456,23 +466,28 @@ void VideoBenchmark() {
 		CloseHandle(thread);
 		if (!pass.ok) {
 			Log("Bench: opening the decoder failed");
-			return;
+			ff_gfn_use_vmx = saved;
+			return "Benchmark failed: the decoder didn't open";
 		}
 		Log("Bench: %d thread%s: %u pictures in %u ms, %u.%u ms each (%u fps), slowest call %u ms, checksum %08x",
 			pass.threads, pass.threads > 1 ? "s" : "", pass.pictures, pass.ms,
 			pass.pictures ? pass.ms / pass.pictures : 0, pass.pictures ? (pass.ms * 10 / pass.pictures) % 10 : 0,
 			pass.ms ? pass.pictures * 1000 / pass.ms : 0, pass.decodeMsMax, pass.checksum);
+		char part[40];
+		_snprintf(part, sizeof(part), "%s %s %u.%u", i ? "," : "", names[i],
+			pass.pictures ? pass.ms / pass.pictures : 0, pass.pictures ? (pass.ms * 10 / pass.pictures) % 10 : 0);
+		part[sizeof(part) - 1] = 0;
+		summary += part;
 	}
 	ff_gfn_use_vmx = saved;
+	Log("Bench: %s", summary.c_str());
+	return summary;
 }
 
-bool VideoStart(std::string& error, bool deblocking) {
+bool VideoStart(std::string& error, const Settings& settings) {
 	InitializeOnce();
-	std::string flag;
-	ff_gfn_use_vmx = !ReadFileString("game:\\novmx.txt", flag);
-	if (!ff_gfn_use_vmx)
-		Log("Video: VMX off (novmx.txt)");
-	recording = ReadFileString("game:\\record.txt", flag);
+	ff_gfn_use_vmx = 1;
+	recording = settings.record;
 	recorded.clear();
 	recordedUnits = 0;
 	if (recording)
@@ -485,14 +500,12 @@ bool VideoStart(std::string& error, bool deblocking) {
 		return false;
 	}
 	decodeThreads = DECODE_THREADS;
-	std::string threads;
-	if (ReadFileString("game:\\decodethreads.txt", threads) && atoi(threads.c_str()) >= 1 &&
-		atoi(threads.c_str()) <= DECODE_THREADS)
-		decodeThreads = atoi(threads.c_str());
+	if (settings.decodeThreads >= 1 && settings.decodeThreads <= MAX_DECODE_THREADS)
+		decodeThreads = settings.decodeThreads;
 	context->thread_count = decodeThreads;
 	context->thread_type = decodeThreads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
 	context->flags2 |= CODEC_FLAG2_FAST;
-	if (!deblocking) {
+	if (!settings.deblocking) {
 		context->skip_loop_filter = AVDISCARD_ALL;
 		Log("Video: deblocking off");
 	}

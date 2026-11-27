@@ -1,15 +1,16 @@
 #pragma once
 #include "platform.h"
+#include "settings.h"
 #include <string>
 
 // H.264 from the stream to pictures: RTP depacketizing (RFC 6184) on the network thread, FFmpeg decoding on a thread
 // of its own, and the newest picture handed to the renderer.
-// deblocking off skips H.264's deblocking filter: faster decoding, blocky picture
-bool VideoStart(std::string& error, bool deblocking);
+// Uses the decoder settings: deblocking, decoder threads, VMX and recording
+bool VideoStart(std::string& error, const Settings& settings);
 void VideoStop();
-// Decodes game:\record.avc (made with game:\record.txt during a stream) on one and two threads, logs the speed and a
-// checksum of the pictures
-void VideoBenchmark();
+// Decodes game:\record.avc (made with the Record setting during a stream) in plain C and with VMX on one to three
+// threads, logs the speed and a checksum of the pictures; returns a one line summary
+std::string VideoBenchmark();
 
 // Network thread: one decrypted RTP payload of the video stream
 void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint32_t timestamp, bool marker);

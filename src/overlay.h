@@ -27,7 +27,9 @@ struct OverlayView {
 	DWORD cursorOnAt;       // when cursor mode was turned on, for showing its controls for a moment
 	bool keyboard;          // the on-screen keyboard is open
 	int keyRow, keyColumn;
-	bool shift;
+	bool shift, ctrl, alt;  // one-shot modifiers for the next key
+	bool confirmExit;       // the "Exit game?" question is open
+	int confirmRow;         // 0 keep playing, 1 exit
 };
 OverlayView OverlayGetView();
 // The label of a keyboard key as drawn, with Shift applied to letters and symbols

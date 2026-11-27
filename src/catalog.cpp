@@ -4,6 +4,7 @@
 #include "json.h"
 #include <algorithm>
 #include <stdio.h>
+#include <string.h>
 
 namespace {
 
@@ -18,7 +19,8 @@ const int PAGE_SIZE = 200;
 const char* QUERY =
 	"query GetCatalogApps($vpcId: String!, $locale: String!, $sortString: String!, $fetchCount: Int!, $cursor: String!, "
 	"$filters: AppFilterFields!) { apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, "
-	"after: $cursor, filters: $filters) { items { id title variants { id appStore gfn { library { lastPlayedDate } } } } "
+	"after: $cursor, filters: $filters) { items { id title variants { id appStore gfn { library { lastPlayedDate } } } "
+	"images { HERO_IMAGE MARQUEE_HERO_IMAGE FEATURE_IMAGE TV_BANNER SCREENSHOTS KEY_ART KEY_IMAGE GAME_BOX_ART } DESCRIPTION } "
 	"pageInfo { hasNextPage endCursor } } }";
 
 std::vector<std::string> Headers(const std::string& jwt, bool graphql) {
@@ -86,6 +88,62 @@ std::string Ascii(const std::string& utf8) {
 	return out;
 }
 
+// The description fields to ask for. Their names aren't documented: the first the API accepts is used, and with none
+// of them games have no description.
+const char* const DESCRIPTION_FIELDS[] = { "longDescription shortDescription", "description", "" };
+int descriptionField;
+
+std::string Query() {
+	std::string query = QUERY;
+	size_t at = query.find("DESCRIPTION");
+	return query.replace(at, 11, DESCRIPTION_FIELDS[descriptionField]);
+}
+
+// Description text for the UI: ASCII, without HTML tags, and spaces collapsed
+std::string PlainText(const std::string& html) {
+	std::string text, ascii = Ascii(html);
+	bool tag = false, space = false;
+	for (size_t i = 0; i < ascii.size(); i++) {
+		char c = ascii[i];
+		if (c == '<') {
+			tag = true;
+			if (!text.empty())
+				space = true;
+			continue;
+		}
+		if (tag) {
+			tag = c != '>';
+			continue;
+		}
+		if (c == '\r' || c == '\n' || c == '\t' || c == ' ') {
+			space = !text.empty();
+			continue;
+		}
+		if (space) {
+			text += ' ';
+			space = false;
+		}
+		text += c;
+	}
+	// The common HTML entities
+	static const char* const entities[][2] = { { "&amp;", "&" }, { "&quot;", "\"" }, { "&#39;", "'" }, { "&apos;", "'" },
+		{ "&lt;", "<" }, { "&gt;", ">" }, { "&nbsp;", " " } };
+	for (size_t e = 0; e < sizeof(entities) / sizeof(entities[0]); e++)
+		for (size_t at = text.find(entities[e][0]); at != std::string::npos; at = text.find(entities[e][0], at + 1))
+			text.replace(at, strlen(entities[e][0]), entities[e][1]);
+	return text;
+}
+
+// An image field is a URL or a list of them
+std::string FirstUrl(const Json* images, const char* key) {
+	const Json* field = JsonGet(images, key);
+	if (!field)
+		return std::string();
+	if (field->type == JSON_ARRAY)
+		return field->child && field->child->type == JSON_STRING ? field->child->text : std::string();
+	return field->type == JSON_STRING ? field->text : std::string();
+}
+
 void TakeItem(const Json* item, std::vector<Game>& games) {
 	Game game;
 	game.title = Ascii(JsonString(item, "title"));
@@ -103,6 +161,27 @@ void TakeItem(const Json* item, std::vector<Game>& games) {
 		chosen = variants->child;
 	game.appId = chosen ? JsonString(chosen, "id") : id;
 	game.store = chosen ? JsonString(chosen, "appStore") : std::string();
+	// Wide art suits the tiles; the square image or the box art when a game has nothing wider
+	const Json* images = JsonGet(item, "images");
+	game.art = FirstUrl(images, "TV_BANNER");
+	if (game.art.empty())
+		game.art = FirstUrl(images, "KEY_ART");
+	if (game.art.empty())
+		game.art = FirstUrl(images, "KEY_IMAGE");
+	if (game.art.empty())
+		game.art = FirstUrl(images, "GAME_BOX_ART");
+	// The game's page: the biggest wide picture it has
+	static const char* const heroes[] = { "HERO_IMAGE", "MARQUEE_HERO_IMAGE", "FEATURE_IMAGE", "SCREENSHOTS", "TV_BANNER" };
+	for (size_t h = 0; h < sizeof(heroes) / sizeof(heroes[0]) && game.hero.empty(); h++)
+		game.hero = FirstUrl(images, heroes[h]);
+	if (game.hero.empty())
+		game.hero = game.art;
+	std::string description = JsonString(item, "longDescription");
+	if (description.empty())
+		description = JsonString(item, "shortDescription");
+	if (description.empty())
+		description = JsonString(item, "description");
+	game.description = PlainText(description);
 	if (!game.appId.empty() && !game.title.empty())
 		games.push_back(game);
 }
@@ -138,7 +217,7 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		char numbers[32];
 		_snprintf(numbers, sizeof(numbers), "%d", PAGE_SIZE);
 		numbers[sizeof(numbers) - 1] = 0;
-		std::string body = std::string("{\"query\":") + JsonQuote(QUERY) + ",\"variables\":{\"vpcId\":" + JsonQuote(vpcId) +
+		std::string body = std::string("{\"query\":") + JsonQuote(Query()) + ",\"variables\":{\"vpcId\":" + JsonQuote(vpcId) +
 			",\"locale\":\"en_US\",\"sortString\":\"itemMetadata.relevance:DESC,sortName:ASC\",\"fetchCount\":" + numbers +
 			",\"cursor\":" + JsonQuote(cursor) + ",\"filters\":" + filters + "}}";
 		HttpResponse response;
@@ -148,6 +227,16 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		const Json* apps = JsonGet(JsonGet(reply, "data"), "apps");
 		if (response.status != 200 || !apps) {
 			const Json* errors = JsonGet(reply, "errors");
+			std::string message = errors && errors->child ? JsonString(errors->child, "message") : std::string();
+			if (message.find("Cannot query field") != std::string::npos && DESCRIPTION_FIELDS[descriptionField][0]) {
+				// The API doesn't know these description fields: start over with the next ones
+				Log("Catalog: no %s field, trying the next", DESCRIPTION_FIELDS[descriptionField]);
+				descriptionField++;
+				JsonFree(reply);
+				games.clear();
+				cursor.clear();
+				continue;
+			}
 			char text[160];
 			_snprintf(text, sizeof(text), "HTTP %d %s", response.status,
 				errors && errors->child ? JsonString(errors->child, "message").c_str() : "");
@@ -170,4 +259,13 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		std::stable_sort(games.begin(), games.end(), LaterPlayed);
 	Log("Catalog: %u %s", (unsigned)games.size(), ownedOnly ? "games in the library" : "games in the catalog");
 	return !games.empty() || error.empty();
+}
+
+std::string CatalogImageUrl(const std::string& art, int width) {
+	if (art.empty() || art.find("img.nvidiagrid.net") == std::string::npos)
+		return art;
+	char suffix[32];
+	_snprintf(suffix, sizeof(suffix), ";f=jpeg;w=%d", width);
+	suffix[sizeof(suffix) - 1] = 0;
+	return art + suffix;
 }

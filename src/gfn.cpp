@@ -698,7 +698,7 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	}
 	MediaSetRemote(media, offer.ufrag, offer.pwd, offer.fingerprint, offer.videoPt, offer.rtxPt, offer.audioPt);
 	MediaSetTransportCc(media, offer.twccId);
-	if (!VideoStart(error, settings.deblocking)) {
+	if (!VideoStart(error, settings)) {
 		Log("Video: %s", error.c_str());
 		MediaDestroy(media);
 		media = nullptr;
@@ -842,6 +842,13 @@ void GfnRun() {
 	std::string error;
 	if (!CatalogFetch(jwt, vpcId, true, 2000, library, error))
 		Log("Catalog: the library didn't load: %s", error.c_str());
+	// All games too, so the All games tab and Home's popular row are there straight away
+	UiSetStatus("Loading all games");
+	error.clear();
+	if (CatalogFetch(jwt, vpcId, false, 1000, all, error))
+		allLoaded = true;
+	else
+		Log("Catalog: all games didn't load: %s", error.c_str());
 	MenuResult choice;
 	while (true) {
 		UiSetStatus("Choose a game");
@@ -858,6 +865,14 @@ void GfnRun() {
 		g_quitRequested = true;
 		return;
 	}
+	if (choice.action == MENU_BENCHMARK) {
+		UiSetStatus("Benchmarking the decoder, about a minute");
+		std::string summary = VideoBenchmark();
+		UiSetStatus((summary + "   A: back to the games").c_str());
+		// The benchmark leaves decoder threads behind (see VideoBenchmark), so the game list comes back by restarting
+		g_relaunch = true;
+		return;
+	}
 	if (choice.action == MENU_SIGN_OUT) {
 		DeleteFileA(TOKENS_PATH);
 		Log("Signed out");
@@ -871,12 +886,19 @@ void GfnRun() {
 
 	std::string clientId = NewUuid();
 	ApplySettings();
+	if (settings.record) {
+		// Record records one game: the next one would replace the clip
+		Settings saved = SettingsLoad();
+		saved.record = false;
+		SettingsSave(saved);
+	}
 	Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
 		streamWidth, streamHeight, settings.fps, settings.maxKbps);
 	char starting[160];
 	_snprintf(starting, sizeof(starting), "Starting %s", choice.title.c_str());
 	starting[sizeof(starting) - 1] = 0;
 	UiSetStatus(starting);
+	UiSetPlaying(choice.title.c_str());
 	HttpResponse response;
 	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
 	if (!HttpRequest("POST", std::string(CLOUDMATCH) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,

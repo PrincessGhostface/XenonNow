@@ -1,17 +1,29 @@
 diff --git a/libraries/ffmpeg/vcproj/external/pthreads/create.c b/libraries/ffmpeg/vcproj/external/pthreads/create.c
-index 9e9388b..2a767be 100644
+index 9e9388b..b9cde58 100644
 --- a/libraries/ffmpeg/vcproj/external/pthreads/create.c
 +++ b/libraries/ffmpeg/vcproj/external/pthreads/create.c
-@@ -219,6 +219,15 @@ pthread_create (pthread_t * tid,
+@@ -41,6 +41,10 @@
+ #include <process.h>
+ #endif
+ 
++#if defined (_XBOX)
++volatile LONG gfn_pthread_next;
++#endif
++
+ int
+ pthread_create (pthread_t * tid,
+ 		const pthread_attr_t * attr,
+@@ -219,6 +223,16 @@ pthread_create (pthread_t * tid,
  	  (void) ptw32_setthreadpriority (thread, SCHED_OTHER, priority);
  	}
  
 +#if defined (_XBOX)
-+      /* gfn360: a new thread would run on its creator's hardware thread. Alternate them between hardware threads 4
-+       * and 5, the third core, so FFmpeg's decoder threads run in parallel and leave the app's cores alone. */
++      /* gfn360: a new thread would run on its creator's hardware thread. Spread them over hardware threads 4 and 5,
++       * the third core, then 3, the second core's spare one, so FFmpeg's decoder threads run in parallel and leave the
++       * app's busy threads alone. gfn360 resets gfn_pthread_next before opening a decoder. */
 +      {
-+	static LONG nextProcessor;
-+	XSetThreadProcessor (threadH, 4 + (DWORD) (InterlockedIncrement (&nextProcessor) & 1));
++	static const DWORD processors[3] = { 4, 5, 3 };
++	XSetThreadProcessor (threadH, processors[(InterlockedIncrement (&gfn_pthread_next) - 1) % 3]);
 +      }
 +#endif
 +

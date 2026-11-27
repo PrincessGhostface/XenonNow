@@ -24,7 +24,7 @@ std::string InputMouseButton(const InputEncoder& encoder, MouseButton button, bo
 struct KeyStroke {
 	unsigned int keycode, scancode, modifiers;
 };
-const unsigned int KEY_SHIFT = 0x01;
+const unsigned int KEY_SHIFT = 0x01, KEY_CTRL = 0x02, KEY_ALT = 0x04;
 std::string InputKey(const InputEncoder& encoder, const KeyStroke& key, bool down);
 // The key that types an ASCII character on a US layout, false if there's none
 bool InputKeyForChar(char character, KeyStroke& key);

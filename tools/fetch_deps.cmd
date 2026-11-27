@@ -55,3 +55,23 @@ git -C "%ROOT%" apply -p1 --directory=deps/opus-1.5.2 tools/opus-1.5.2-c89.patch
 if errorlevel 1 (echo Applying the Opus C89 patch failed & exit /b 1)
 :opus_done
 echo libopus 1.5.2 in %DEPS%\opus-1.5.2
+
+rem The UI's fonts (SIL Open Font License 1.1): Inter 4.1 from its GitHub release, Sora from Google Fonts' repository.
+rem tools\build_fonts.py bakes them into src\ui_fonts.h; they are only needed again when the text styles change.
+set "FONTS=%DEPS%\fonts"
+if exist "%FONTS%\Sora-wght.ttf" if exist "%FONTS%\Inter-ExtraBold.ttf" goto :fonts_done
+if not exist "%FONTS%\dl" mkdir "%FONTS%\dl"
+if not exist "%FONTS%\dl\Inter-4.1.zip" curl -sSL -o "%FONTS%\dl\Inter-4.1.zip" https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+powershell -NoProfile -Command "if ((Get-FileHash '%FONTS%\dl\Inter-4.1.zip').Hash -ne '9883FDD4A49D4FB66BD8177BA6625EF9A64AA45899767DDE3D36AA425756B11E') { Write-Error 'Inter checksum mismatch'; exit 1 }"
+if errorlevel 1 exit /b 1
+"%SystemRoot%\System32\tar.exe" xf "%FONTS%\dl\Inter-4.1.zip" -C "%FONTS%" extras/ttf/Inter-Regular.ttf extras/ttf/Inter-Medium.ttf extras/ttf/Inter-SemiBold.ttf extras/ttf/Inter-Bold.ttf extras/ttf/Inter-ExtraBold.ttf LICENSE.txt
+if errorlevel 1 exit /b 1
+move /y "%FONTS%\extras\ttf\*.ttf" "%FONTS%" >nul
+move /y "%FONTS%\LICENSE.txt" "%FONTS%\Inter-OFL.txt" >nul
+rmdir /s /q "%FONTS%\extras"
+curl -sSL -o "%FONTS%\Sora-wght.ttf" "https://raw.githubusercontent.com/google/fonts/main/ofl/sora/Sora%%5Bwght%%5D.ttf"
+curl -sSL -o "%FONTS%\Sora-OFL.txt" https://raw.githubusercontent.com/google/fonts/main/ofl/sora/OFL.txt
+powershell -NoProfile -Command "if ((Get-FileHash '%FONTS%\Sora-wght.ttf').Hash -ne '84FF7096AE3EC6C8BE47D906D1A0BA4DE7F2CE78C615275C77301964A316E16C') { Write-Error 'Sora checksum mismatch'; exit 1 }"
+if errorlevel 1 exit /b 1
+:fonts_done
+echo Inter and Sora in %FONTS%

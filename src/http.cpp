@@ -54,7 +54,13 @@ static std::string Dechunk(const std::string& body) {
 	return out;
 }
 
-bool HttpRequest(const char* method, const std::string& url, const std::vector<std::string>& headers,
+namespace {
+
+// mbedTLS shares one random generator and configuration (net.cpp), so requests from the worker and the image loader
+// take turns
+CRITICAL_SECTION lock;
+
+bool Request(const char* method, const std::string& url, const std::vector<std::string>& headers,
 	const std::string& body, const char* contentType, HttpResponse& response, std::string& error) {
 	std::string host, path;
 	int port;
@@ -109,4 +115,26 @@ bool HttpRequest(const char* method, const std::string& url, const std::vector<s
 	if (head.find("transfer-encoding: chunked") != std::string::npos)
 		response.body = Dechunk(response.body);
 	return true;
+}
+
+}  // namespace
+
+void HttpInit() {
+	InitializeCriticalSection(&lock);
+}
+
+void HttpLock() {
+	EnterCriticalSection(&lock);
+}
+
+void HttpUnlock() {
+	LeaveCriticalSection(&lock);
+}
+
+bool HttpRequest(const char* method, const std::string& url, const std::vector<std::string>& headers,
+	const std::string& body, const char* contentType, HttpResponse& response, std::string& error) {
+	EnterCriticalSection(&lock);
+	bool ok = Request(method, url, headers, body, contentType, response, error);
+	LeaveCriticalSection(&lock);
+	return ok;
 }

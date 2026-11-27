@@ -2,6 +2,7 @@
 #include "ui.h"
 #include "gfn.h"
 #include "video.h"
+#include "http.h"
 #include <string.h>
 
 static volatile bool workerDone = false;
@@ -11,8 +12,7 @@ static DWORD WINAPI Worker(LPVOID) {
 	if (ReadFileString("game:\\bench.txt", flag)) {
 		UiSetStatus("Benchmarking the decoder");
 		NetInit();    // the log reaches tools/loglisten.py over the network
-		VideoBenchmark();
-		UiSetStatus("Benchmark finished, press Back");
+		UiSetStatus(VideoBenchmark().c_str());
 		workerDone = true;
 		return 0;
 	}
@@ -23,8 +23,10 @@ static DWORD WINAPI Worker(LPVOID) {
 
 void __cdecl main() {
 	LogInit();
+	HttpInit();
 	if (!UiInit()) {
 		Log("Direct3D setup failed");
+		LogFlush();    // the network is not up yet: game:\gfn360.log has the reason
 		return;
 	}
 	HANDLE worker = CreateThread(nullptr, 256 * 1024, Worker, nullptr, 0, nullptr);
