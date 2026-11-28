@@ -83,7 +83,7 @@ bool matchedOnce[2];
 int selected[2];
 
 // Home: rows of games
-const int HOME_ROWS = 3, HOME_MAX = 20;
+const int HOME_ROWS = 2 + 8, HOME_MAX = 20;    // continue playing, popular, eight genres
 int homeRow, homeColumn[HOME_ROWS];
 
 // The search keyboard
@@ -125,7 +125,7 @@ struct Anim {
 	}
 	void Jump(float v) { value = v; set = true; }
 };
-Anim sharpFade, tabX, tabW, gridScroll, ringX, ringY, ringAlpha, homeScroll[HOME_ROWS], contentFade, detailFade, detailScroll,
+Anim sharpFade, tabX, tabW, gridScroll, ringX, ringY, ringAlpha, homeScroll[HOME_ROWS], homeY, contentFade, detailFade, detailScroll,
 	quitFade, keyboardSlide, categoryY, keyX, keyY;
 
 // Held buttons repeat after REPEAT_DELAY_MS, every REPEAT_MS. The triggers page through the game list.
@@ -591,29 +591,61 @@ void DrawGrid(int i) {
 
 // ---- Home ----
 
-// The games of a Home row: recently played, your library, and the most popular of all games
+// Home's genre rows: a title and the catalog's name for the genre, as Game::genres has it (the catalog logs them all)
+struct HomeGenre {
+	const char* title;
+	const char* name;
+};
+const HomeGenre HOME_GENRES[HOME_ROWS - 2] = {
+	{ "Action", "ACTION " }, { "RPG", "ROLEPLAYING " }, { "Shooter", "FIRSTPERSONSHOOTER " }, { "Racing", "RACING " },
+	{ "Sports", "SPORTS " }, { "Adventure", "ADVENTURE " }, { "Strategy", "STRATEGY " }, { "Simulation", "SIMULATION " },
+};
+
+bool InGenre(const Game& game, const HomeGenre& genre) {
+	size_t at = (" " + game.genres).find(std::string(" ") + genre.name);
+	return at != std::string::npos;
+}
+
+// The games of a Home row: recently played, the most popular of all games, then the most popular of each genre
 int HomeRow(int row, const Game** out) {
 	int n = 0;
 	if (row == 0 && lists[0]) {
 		for (size_t g = 0; g < lists[0]->size() && n < HOME_MAX; g++)
 			if (!(*lists[0])[g].lastPlayed.empty())
 				out[n++] = &(*lists[0])[g];
-	} else if (row == 1 && lists[0]) {
-		for (size_t g = 0; g < lists[0]->size() && n < HOME_MAX; g++)
-			out[n++] = &(*lists[0])[g];
-	} else if (row == 2 && lists[1]) {
+	} else if (row == 1 && lists[1]) {
 		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
 			out[n++] = &(*lists[1])[g];
+	} else if (row >= 2 && lists[1]) {
+		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
+			if (InGenre((*lists[1])[g], HOME_GENRES[row - 2]))
+				out[n++] = &(*lists[1])[g];
 	}
 	return n;
 }
 
+const char* HomeTitle(int row) {
+	return row == 0 ? "Continue playing" : row == 1 ? "Popular on XenonNow" : HOME_GENRES[row - 2].title;
+}
+
 void DrawHome() {
-	static const char* const titles[HOME_ROWS] = { "Continue playing", "Your library", "Popular on XenonNow" };
+	const float HOME_Y = 140, ROW_H = 56 + TILE_H + 50;
+	// Scrolls a row at a time, keeping the selected row second from the top once there's room
+	int shown = 0, selectedAt = 0;
+	const Game* games[HOME_MAX];
+	for (int row = 0; row < HOME_ROWS; row++)
+		if (HomeRow(row, games)) {
+			if (row == homeRow)
+				selectedAt = shown;
+			shown++;
+		}
+	int top = selectedAt - 1 < 0 ? 0 : selectedAt - 1;
+	if (top > shown - 3)
+		top = shown - 3 < 0 ? 0 : shown - 3;
+	homeY.To(top * ROW_H, 14);
 	// Where the selected tile is, for the glow behind the tiles
-	float y = 140;
+	float y = HOME_Y - homeY.value;
 	for (int row = 0; row < HOME_ROWS; row++) {
-		const Game* games[HOME_MAX];
 		int n = HomeRow(row, games);
 		if (!n)
 			continue;
@@ -625,29 +657,34 @@ void DrawHome() {
 			homeScroll[row].To(first * (TILE_W + TILE_GAP), 14);
 			FocusGlow(GRID_X + column * (TILE_W + TILE_GAP) - homeScroll[row].value, y + 56, focus == FOCUS_CONTENT);
 		}
-		y += 56 + TILE_H + 50;
+		y += ROW_H;
 	}
-	y = 140;
+	y = HOME_Y - homeY.value;
 	for (int row = 0; row < HOME_ROWS; row++) {
-		const Game* games[HOME_MAX];
 		int n = HomeRow(row, games);
 		if (!n) {
 			homeScroll[row].Jump(0);
 			continue;
 		}
-		Text(96, y, H2, titles[row], TEXT);
-		int column = homeColumn[row] < n ? homeColumn[row] : n - 1;
-		// Scrolls so the selected tile is never last on screen
-		int first = column - 3 < 0 ? 0 : column - 3;
-		if (row != homeRow)
-			homeScroll[row].To(first * (TILE_W + TILE_GAP), 14);
-		for (int c = 0; c < n; c++)
-			Tile(*games[c], GRID_X + c * (TILE_W + TILE_GAP) - homeScroll[row].value, y + 56);
-		y += 56 + TILE_H + 50;
+		// Rows well off the screen are skipped; Tile still fetches pictures for the ones just past it
+		if (y > -2 * ROW_H && y < 1080 + ROW_H) {
+			Text(96, y, H2, HomeTitle(row), TEXT);
+			int column = homeColumn[row] < n ? homeColumn[row] : n - 1;
+			// Scrolls so the selected tile is never last on screen
+			int first = column - 3 < 0 ? 0 : column - 3;
+			if (row != homeRow)
+				homeScroll[row].To(first * (TILE_W + TILE_GAP), 14);
+			for (int c = 0; c < n; c++)
+				Tile(*games[c], GRID_X + c * (TILE_W + TILE_GAP) - homeScroll[row].value, y + 56);
+		}
+		y += ROW_H;
 	}
-	if (y == 140)
+	if (!shown)
 		Text(96, 150, LABEL, "Your games show up here once your library loads.", MUTED);
 	FocusRing();
+	// Rows scroll away under the tabs
+	Rect(0, 0, 1920, HOME_Y - 40, BG);
+	Shape(Box(0, HOME_Y - 40, 1920, 40, BG).Vertical(BG, Alpha(BG, 0)));
 }
 
 // ---- A game's page ----

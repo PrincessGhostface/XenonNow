@@ -11,6 +11,7 @@ struct Game {
 	std::string art;          // the game's tile picture on img.nvidiagrid.net, empty if it has none
 	std::string hero;         // a big wide picture for the game's page
 	std::string description;  // plain ASCII text, empty if the catalog has none
+	std::string genres;       // the catalog's genres in capitals, letters only, each followed by a space: "ACTION RPG "
 };
 
 // The picture as a JPEG this many pixels wide: NVIDIA's image server scales and converts it

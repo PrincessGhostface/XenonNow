@@ -20,7 +20,7 @@ const char* QUERY =
 	"query GetCatalogApps($vpcId: String!, $locale: String!, $sortString: String!, $fetchCount: Int!, $cursor: String!, "
 	"$filters: AppFilterFields!) { apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, "
 	"after: $cursor, filters: $filters) { items { id title variants { id appStore gfn { library { lastPlayedDate } } } "
-	"images { HERO_IMAGE MARQUEE_HERO_IMAGE FEATURE_IMAGE TV_BANNER SCREENSHOTS KEY_ART KEY_IMAGE GAME_BOX_ART } DESCRIPTION } "
+	"images { HERO_IMAGE MARQUEE_HERO_IMAGE FEATURE_IMAGE TV_BANNER SCREENSHOTS KEY_ART KEY_IMAGE GAME_BOX_ART } DESCRIPTION GENRES } "
 	"pageInfo { hasNextPage endCursor } } }";
 
 std::vector<std::string> Headers(const std::string& jwt, bool graphql) {
@@ -93,10 +93,27 @@ std::string Ascii(const std::string& utf8) {
 const char* const DESCRIPTION_FIELDS[] = { "longDescription shortDescription", "description", "" };
 int descriptionField;
 
+// The genres field isn't documented either: without it the Home tab has no genre rows
+bool askGenres = true;
+
 std::string Query() {
 	std::string query = QUERY;
 	size_t at = query.find("DESCRIPTION");
-	return query.replace(at, 11, DESCRIPTION_FIELDS[descriptionField]);
+	query.replace(at, 11, DESCRIPTION_FIELDS[descriptionField]);
+	at = query.find("GENRES");
+	return query.replace(at, 6, askGenres ? "genres" : "");
+}
+
+// "Role-Playing", "ROLE_PLAYING" and "role playing" all become "ROLEPLAYING "
+void AddGenre(const std::string& name, std::string& genres) {
+	for (size_t i = 0; i < name.size(); i++) {
+		char c = name[i];
+		if (c >= 'a' && c <= 'z')
+			genres += (char)(c - 32);
+		else if (c >= 'A' && c <= 'Z')
+			genres += c;
+	}
+	genres += ' ';
 }
 
 // Description text for the UI: ASCII, without HTML tags, and spaces collapsed
@@ -182,6 +199,10 @@ void TakeItem(const Json* item, std::vector<Game>& games) {
 	if (description.empty())
 		description = JsonString(item, "description");
 	game.description = PlainText(description);
+	const Json* genres = JsonGet(item, "genres");
+	for (const Json* g = genres && genres->type == JSON_ARRAY ? genres->child : nullptr; g; g = g->next)
+		if (g->type == JSON_STRING)
+			AddGenre(g->text, game.genres);
 	if (!game.appId.empty() && !game.title.empty())
 		games.push_back(game);
 }
@@ -228,6 +249,15 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		if (response.status != 200 || !apps) {
 			const Json* errors = JsonGet(reply, "errors");
 			std::string message = errors && errors->child ? JsonString(errors->child, "message") : std::string();
+			if (message.find("Cannot query field") != std::string::npos && askGenres &&
+				message.find("genres") != std::string::npos) {
+				Log("Catalog: no genres field, the Home tab has no genre rows");
+				askGenres = false;
+				JsonFree(reply);
+				games.clear();
+				cursor.clear();
+				continue;
+			}
 			if (message.find("Cannot query field") != std::string::npos && DESCRIPTION_FIELDS[descriptionField][0]) {
 				// The API doesn't know these description fields: start over with the next ones
 				Log("Catalog: no %s field, trying the next", DESCRIPTION_FIELDS[descriptionField]);
@@ -254,6 +284,17 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		JsonFree(reply);
 		if (!more || cursor.empty())
 			break;
+	}
+	if (!ownedOnly && askGenres) {
+		// Every genre name in the catalog once, to check the Home tab's genre rows against
+		std::string seen = " ";
+		for (size_t g = 0; g < games.size(); g++)
+			for (size_t at = 0, end; (end = games[g].genres.find(' ', at)) != std::string::npos; at = end + 1) {
+				std::string name = games[g].genres.substr(at, end - at + 1);
+				if (seen.find(" " + name) == std::string::npos)
+					seen += name;
+			}
+		Log("Catalog: genres:%s", seen.c_str());
 	}
 	if (ownedOnly)
 		std::stable_sort(games.begin(), games.end(), LaterPlayed);
