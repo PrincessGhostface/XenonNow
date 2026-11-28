@@ -2,7 +2,7 @@
 #include <string>
 
 // This build's version, the same as its release tag without the "v"
-#define XENONNOW_VERSION "0.1.3"
+#define XENONNOW_VERSION "0.1.4"
 // Where players download releases, shown when a newer one is out
 #define XENONNOW_RELEASES "github.com/PrincessGhostface/XenonNow/releases"
 
