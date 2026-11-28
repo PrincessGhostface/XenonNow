@@ -32,12 +32,20 @@ static __forceinline void store16(uint8_t *p, vec v)
     }
 }
 
-/* The first 8 bytes of v */
+/* The first 8 bytes of v. Pictures put blocks on 4 byte boundaries, where two element stores write them straight from
+ * the vector register (rotated to p's place in its 16 bytes); copying through memory instead makes the scalar loads
+ * wait dozens of cycles for the vector store. Anything else (only the self-test) takes that slow path. */
 static __forceinline void store8(uint8_t *p, vec v)
 {
-    __declspec(align(16)) uint8_t t[16];
-    __stvx(v, t, 0);
-    memcpy(p, t, 8);
+    if (((size_t)p & 3) == 0) {
+        v = __vperm(v, v, __lvsr(p, 0));
+        __stvewx(v, p, 0);
+        __stvewx(v, p, 4);
+    } else {
+        __declspec(align(16)) uint8_t t[16];
+        __stvx(v, t, 0);
+        memcpy(p, t, 8);
+    }
 }
 
 /* (a + f) - 5 (b + e) + 20 (c + d) on 16 bit lanes */

@@ -28,18 +28,15 @@ typedef struct Factor {
     vec m0, m1, m2;
 } Factor;
 
-static __forceinline void factor(Factor *f, int n)
+/* Built in registers: lvsl of address n gives n in byte 0, so nothing goes through memory (a vector load of something
+ * just stored by scalar code waits dozens of cycles on Xenon) */
+static __forceinline void factor(Factor *f, int n, vec zero, vec k1, vec k2)
 {
-    __declspec(align(16)) short m[3][8];
-    int i;
-    for (i = 0; i < 8; i++) {
-        m[0][i] = (short)((n & 1) ? -1 : 0);
-        m[1][i] = (short)((n & 2) ? -1 : 0);
-        m[2][i] = (short)((n & 4) ? -1 : 0);
-    }
-    f->m0 = __lvx(m[0], 0);
-    f->m1 = __lvx(m[1], 0);
-    f->m2 = __lvx(m[2], 0);
+    vec v = __vmrghb(zero, __vspltb(__lvsl((void *)(size_t)n, 0), 0));
+    vec k4 = __vslh(k1, k2);
+    f->m0 = __vcmpequh(__vand(v, k1), k1);
+    f->m1 = __vcmpequh(__vand(v, k2), k2);
+    f->m2 = __vcmpequh(__vand(v, k4), k4);
 }
 
 static __forceinline vec times(vec d, const Factor *f, vec k1, vec k2)
@@ -55,14 +52,24 @@ static __forceinline vec hpass(const uint8_t *src, const Factor *fx, vec zero, v
     return __vadduhm(__vslh(s0, k3), times(__vsubuhm(s1, s0), fx, k1, k2));
 }
 
+/* The first w bytes of v. Chroma blocks sit on 4 byte boundaries, where element stores write them straight from the
+ * vector register (rotated to dst's place in its 16 bytes); copying through memory makes the scalar loads wait dozens
+ * of cycles for the vector store. Anything else (only the self-test) takes that slow path. */
 static __forceinline void store(uint8_t *dst, vec v, int w)
 {
-    __declspec(align(16)) uint8_t t[16];
-    __stvx(v, t, 0);
-    if (w == 8)
-        memcpy(dst, t, 8);
-    else
-        memcpy(dst, t, 4);
+    if (((size_t)dst & 3) == 0) {
+        v = __vperm(v, v, __lvsr(dst, 0));
+        __stvewx(v, dst, 0);
+        if (w == 8)
+            __stvewx(v, dst, 4);
+    } else {
+        __declspec(align(16)) uint8_t t[16];
+        __stvx(v, t, 0);
+        if (w == 8)
+            memcpy(dst, t, 8);
+        else
+            memcpy(dst, t, 4);
+    }
 }
 
 static __forceinline void chroma(uint8_t *dst, uint8_t *src, int stride, int h, int x, int y, int w, int avg)
@@ -72,8 +79,56 @@ static __forceinline void chroma(uint8_t *dst, uint8_t *src, int stride, int h, 
     vec h0, h1, out;
     Factor fx, fy;
     int i;
-    factor(&fx, x);
-    factor(&fy, y);
+    if (!(x | y)) {
+        /* Whole samples, most blocks of a still or slow picture: the weights are 64, 0, 0, 0, so it's a copy */
+        for (i = 0; i < h; i++) {
+            vec res = LOAD16(src);
+            if (avg)
+                res = __vavgub(LOAD16(dst), res);
+            store(dst, res, w);
+            src += stride;
+            dst += stride;
+        }
+        return;
+    }
+    if (!x || !y) {
+        /* One direction: the weights are 8 (8 - f) and 8 f, so (8 s0 + f (s1 - s0) + 4) >> 3, with s1 the next sample
+           across or the one below. A pass over one row instead of two, and each row's samples below are the next
+           row's own. */
+        vec four = __vspltish(4), s0, s1;
+        factor(&fx, x | y, zero, k1, k2);
+        if (x) {
+            for (i = 0; i < h; i++) {
+                vec r = LOAD16(src), res;
+                s0 = HI(r);
+                s1 = HI(__vsldoi(r, r, 1));
+                out = __vadduhm(__vslh(s0, k3), times(__vsubuhm(s1, s0), &fx, k1, k2));
+                res = __vpkshus(__vsrh(__vadduhm(out, four), k3), zero);
+                if (avg)
+                    res = __vavgub(LOAD16(dst), res);
+                store(dst, res, w);
+                src += stride;
+                dst += stride;
+            }
+        } else {
+            s0 = HI(LOAD16(src));
+            for (i = 0; i < h; i++) {
+                vec res;
+                src += stride;
+                s1 = HI(LOAD16(src));
+                out = __vadduhm(__vslh(s0, k3), times(__vsubuhm(s1, s0), &fx, k1, k2));
+                res = __vpkshus(__vsrh(__vadduhm(out, four), k3), zero);
+                if (avg)
+                    res = __vavgub(LOAD16(dst), res);
+                store(dst, res, w);
+                s0 = s1;
+                dst += stride;
+            }
+        }
+        return;
+    }
+    factor(&fx, x, zero, k1, k2);
+    factor(&fy, y, zero, k1, k2);
     h0 = hpass(src, &fx, zero, k1, k2, k3);
     for (i = 0; i < h; i++) {
         vec res;
@@ -104,7 +159,9 @@ static void avg_mc4(uint8_t *dst, uint8_t *src, int stride, int h, int x, int y)
 
 void ff_h264chroma_init_vmx(H264ChromaContext *c, int bit_depth)
 {
-    if (bit_depth != 8 || !ff_gfn_use_vmx)
+    /* h264.c sets these up with bit depth 0 before it has read the stream's settings, and for 8 bit 4:2:0 never sets
+       them up again: like FFmpeg's own SIMD versions, anything up to 8 counts as 8 bits */
+    if (bit_depth > 8 || !ff_gfn_use_vmx)
         return;
     c->put_h264_chroma_pixels_tab[0] = put_mc8;
     c->put_h264_chroma_pixels_tab[1] = put_mc4;
