@@ -510,6 +510,41 @@ std::string StatusText(const Json* reply) {
 	return JsonString(status, "statusCode", "?") + " " + JsonString(status, "statusDescription");
 }
 
+// Free accounts get ads in the queue, and the queue only moves on once the client answers each one. The console can't
+// play them, so it says so, as OpenNOW does: a cancel with FAILED_TO_REQUEST_ADS. Each ad is answered once.
+void AnswerQueueAds(const Tokens& t, const std::string& sessionId, const std::string& clientId, const Json* session,
+	std::vector<std::string>& answered) {
+	const Json* ads = JsonGet(session, "sessionAds");
+	for (const Json* ad = ads ? ads->child : nullptr; ad; ad = ad->next) {
+		std::string id = JsonString(ad, "adId");
+		bool done = id.empty();
+		for (size_t i = 0; i < answered.size() && !done; i++)
+			done = answered[i] == id;
+		if (done)
+			continue;
+		char stamp[24];
+		_snprintf(stamp, sizeof(stamp), "%llu", (unsigned long long)UnixTime());
+		stamp[sizeof(stamp) - 1] = 0;
+		std::string body = std::string("{\"action\":6,\"adUpdates\":[{\"adId\":") + JsonQuote(id) +
+			",\"adAction\":5,\"clientTimestamp\":" + stamp + ",\"cancelReason\":\"FAILED_TO_REQUEST_ADS\","
+			"\"watchedTimeInMs\":0,\"pausedTimeInMs\":0,\"adDurationInMs\":0}]}";
+		HttpResponse response;
+		std::string error;
+		if (!HttpRequest("PUT", SessionBase(t) + "/v2/session/" + sessionId, CloudMatchHeaders(t, clientId), body,
+			"application/json", response, error)) {
+			Log("Queue ad %s: answering failed: %s", id.c_str(), error.c_str());
+			continue;
+		}
+		Json* reply = JsonParse(response.body);
+		bool ok = response.status == 200 && JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") == 1;
+		Log("Queue ad %s: told GeForce NOW the console can't show ads: HTTP %d %s", id.c_str(), response.status,
+			StatusText(reply).c_str());
+		JsonFree(reply);
+		if (ok)
+			answered.push_back(id);
+	}
+}
+
 void EndSession(const Tokens& t, const std::string& sessionId, const std::string& clientId) {
 	HttpResponse response;
 	std::string error;
@@ -1117,6 +1152,10 @@ void GfnRun() {
 		bool owned = false;
 		for (size_t g = 0; g < library.size() && !owned; g++)
 			owned = library[g].appId == appId;
+		if (reason.find("LIMITED_MODE") != std::string::npos)
+			return UiSetStatus("GeForce NOW refused the session: your account is in limited mode. Press A for the game list."
+				"\nNVIDIA limits some free accounts, often at busy times. Try later, or check a game starts at "
+				"play.geforcenow.com.");
 		char message[320];
 		_snprintf(message, sizeof(message), "GeForce NOW refused the session. Press A for the game list.\n%s%s (HTTP %d)%s",
 			reason.empty() ? "" : "Reason: ", reason.empty() ? "No reason given" : reason.c_str(), response.status,
@@ -1132,8 +1171,11 @@ void GfnRun() {
 	sig.closed = false;
 	sig.thread = nullptr;
 	InitializeCriticalSection(&sig.candidateLock);
-	std::string signalingHost;
-	for (int attempt = 0; attempt < 300 && !g_quitRequested; attempt++) {
+	std::string signalingHost, pollError;
+	std::vector<std::string> answeredAds;
+	// Free queues can take an hour: wait until the cloud PC is ready, Back gives up
+	DWORD queueDeadline = Ms() + 2 * 60 * 60 * 1000;
+	for (int attempt = 0; !g_quitRequested && (LONG)(queueDeadline - Ms()) > 0; attempt++) {
 		if (!HttpRequest("GET", SessionBase(tokens) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
 			nullptr, response, error)) {
 			Log("Poll failed: %s", error.c_str());
@@ -1144,17 +1186,34 @@ void GfnRun() {
 		Json* session = JsonGet(reply, "session");
 		if (response.status != 200 || !session) {
 			Log("Poll: HTTP %d %s", response.status, StatusText(reply).c_str());
+			pollError = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
 			JsonFree(reply);
 			if (response.status < 500)
 				break;
 			Sleep(5000);
 			continue;
 		}
+		// An answer that isn't a success ends the wait, as in OpenNOW: the session is over
+		double code = JsonNumber(JsonGet(reply, "requestStatus"), "statusCode", 1);
+		if (code != 1) {
+			Log("Poll: %s", StatusText(reply).c_str());
+			pollError = JsonString(JsonGet(reply, "requestStatus"), "statusDescription", "No reason given");
+			JsonFree(reply);
+			break;
+		}
 		int status = (int)JsonNumber(session, "status");
 		Json* seat = JsonGet(session, "seatSetupInfo");
-		char line[128];
-		_snprintf(line, sizeof(line), "Waiting for a cloud PC: status %d, queue position %s", status,
-			JsonString(seat, "queuePosition", "?").c_str());
+		AnswerQueueAds(tokens, sessionId, clientId, session, answeredAds);
+		int position = (int)JsonNumber(seat, "queuePosition", 0);
+		int minutes = (int)((JsonNumber(seat, "seatSetupEta", 0) + 59999) / 60000);
+		char line[200];
+		if (position > 0 && minutes > 0)
+			_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d, about %d min\nBACK gives up", position,
+				minutes);
+		else if (position > 0)
+			_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d\nBACK gives up", position);
+		else
+			_snprintf(line, sizeof(line), "Getting a cloud PC ready");
 		line[sizeof(line) - 1] = 0;
 		UiSetStatus(line);
 		if (attempt % 5 == 0 || status == 2 || status == 3)
@@ -1193,7 +1252,13 @@ void GfnRun() {
 	VideoStop();
 	if (passed)
 		UiSetStatus("The stream ended. Press A for the game list.");
-	else
+	else if (sig.offer.empty() && !pollError.empty()) {
+		char message[320];
+		_snprintf(message, sizeof(message), "GeForce NOW ended the wait for a cloud PC. Press A for the game list.\n"
+			"Reason: %s", pollError.c_str());
+		message[sizeof(message) - 1] = 0;
+		UiSetStatus(message);
+	} else
 		UiSetStatus(sig.offer.empty() ? "No offer from the cloud PC, see the log. Press A for the game list." :
 			"The stream didn't start, see the log. Press A for the game list.");
 }
