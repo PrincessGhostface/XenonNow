@@ -1,4 +1,8 @@
-# XenonNow
+<p align="center">
+  <img src="docs/images/icon-512.png" alt="XenonNow logo" width="128">
+</p>
+
+<h1 align="center">XenonNow</h1>
 
 **Cloud gaming on the Xbox 360.** XenonNow is an unofficial GeForce NOW client that runs as a homebrew app on a
 modded Xbox 360. It signs in to your account, shows your library and the catalog, and streams your PC games to the
