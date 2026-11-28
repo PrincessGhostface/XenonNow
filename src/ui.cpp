@@ -44,7 +44,7 @@ unsigned int videoNumber;
 float dt = 1 / 60.0f;               // seconds since the last frame, for the animations
 
 CRITICAL_SECTION stateLock;
-char status[160] = "Starting";
+char status[320] = "Starting";    // a second line after a newline shows below in smaller text
 char codeUrl[200];
 char code[32];
 char playingTitle[128];
@@ -546,6 +546,10 @@ void SearchKeyboard() {
 
 // ---- Library and All games ----
 
+const char* const EMPTY_LIBRARY_HINT = "Your library is empty: link Steam and your other stores at play.geforcenow.com";
+const char* const EMPTY_LIBRARY_HELP =
+	"Your GeForce NOW library is empty. Link Steam, Epic or Xbox at play.geforcenow.com, sync, then restart XenonNow.";
+
 void DrawGrid(int i) {
 	const std::vector<int>& found = Matches(i);
 	const std::vector<Game>& list = *lists[i];
@@ -576,7 +580,7 @@ void DrawGrid(int i) {
 	if (count)
 		FocusRing();
 	else
-		Text(96, GRID_Y + 20, LABEL, query[i].empty() ? "No games here yet." : "No games match your search.", MUTED);
+		Text(96, GRID_Y + 20, LABEL, !query[i].empty() ? "No games match your search." : i == 0 ? EMPTY_LIBRARY_HELP : "No games here yet.", MUTED);
 	// Tiles scroll away under the title line
 	Rect(0, 0, 1920, 196, BG);
 	Shape(Box(0, 196, 1920, 40, BG).Vertical(BG, Alpha(BG, 0)));
@@ -585,7 +589,10 @@ void DrawGrid(int i) {
 	_snprintf(countText, sizeof(countText), "%u game%s", (unsigned)list.size(), list.size() == 1 ? "" : "s");
 	countText[sizeof(countText) - 1] = 0;
 	float end = Text(96, 138, H2, i == 0 ? "My library" : "All games", TEXT);
-	Text(end + 24, 146, BODY, countText, DIM);
+	end = Text(end + 24, 146, BODY, countText, DIM);
+	// An empty library usually means no stores are linked: games from All games then get refused
+	if (lists[0] && lists[0]->empty())
+		Text(end + 24, 146, BODY, Fit(BODY, EMPTY_LIBRARY_HINT, 1224 - 48 - end).c_str(), WARN);
 	SearchField(i, 1224, 130, 600);
 }
 
@@ -1034,9 +1041,19 @@ void DrawSignIn(const char* url, const char* userCode, const char* line) {
 	HintBar(hints, 1);
 }
 
-void DrawStatus(const char* line) {
+void DrawStatus(const char* status) {
 	Background(560, -420);
 	Logo((1920 - LogoWidth(true)) / 2, 300, true);
+	// The first line big, anything after a newline (such as why GeForce NOW refused) smaller below it
+	std::string first = status, detail;
+	size_t newline = first.find('\n');
+	if (newline != std::string::npos) {
+		detail = first.substr(newline + 1);
+		first.erase(newline);
+	}
+	const char* line = first.c_str();
+	if (!detail.empty())
+		TextCentered(0, 532, 1920, BODY, Fit(BODY, detail, 1600).c_str(), MUTED);
 	std::string text = Fit(H2, line, 1500);
 	float w = TextWidth(H2, text.c_str());
 	bool waiting = !g_relaunch && !strstr(line, "Press");
@@ -1777,7 +1794,7 @@ void UiFrame() {
 			else
 				DrawBrowse();
 		} else {
-			char statusCopy[160], urlCopy[200], codeCopy[32];
+			char statusCopy[320], urlCopy[200], codeCopy[32];
 			EnterCriticalSection(&stateLock);
 			strcpy(statusCopy, status);
 			strcpy(urlCopy, codeUrl);

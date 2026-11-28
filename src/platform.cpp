@@ -78,6 +78,9 @@ static DWORD WINAPI LogWriter(LPVOID) {
 void LogInit() {
 	InitializeCriticalSection(&logLock);
 	InitializeCriticalSection(&fileLock);
+	// The app restarts after every game, so the last run's log is kept: it has why a game ended or was refused
+	DeleteFileA("game:\\XenonNow.previous.log");
+	MoveFileA("game:\\XenonNow.log", "game:\\XenonNow.previous.log");
 	logFile = CreateFileA("game:\\XenonNow.log", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
 	fileWake = CreateEvent(NULL, FALSE, FALSE, NULL);
 	HANDLE writer = CreateThread(nullptr, 64 * 1024, LogWriter, nullptr, CREATE_SUSPENDED, nullptr);

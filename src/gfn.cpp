@@ -910,8 +910,19 @@ void GfnRun() {
 	std::string sessionId = JsonString(JsonGet(reply, "session"), "sessionId");
 	if (response.status != 200 || JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") != 1 || sessionId.empty()) {
 		Log("Session refused: HTTP %d %s", response.status, StatusText(reply).c_str());
+		// The reason on screen too: players can't see the log. A game from All games that isn't in the library is
+		// the usual cause.
+		std::string reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
 		JsonFree(reply);
-		return UiSetStatus("GeForce NOW refused the session, see the log. Press A for the game list.");
+		bool owned = false;
+		for (size_t g = 0; g < library.size() && !owned; g++)
+			owned = library[g].appId == appId;
+		char message[320];
+		_snprintf(message, sizeof(message), "GeForce NOW refused the session. Press A for the game list.\n%s%s (HTTP %d)%s",
+			reason.empty() ? "" : "Reason: ", reason.empty() ? "No reason given" : reason.c_str(), response.status,
+			owned ? "" : ". This game isn't in your GeForce NOW library: add it there first.");
+		message[sizeof(message) - 1] = 0;
+		return UiSetStatus(message);
 	}
 	JsonFree(reply);
 	Log("Session %.8s created", sessionId.c_str());
