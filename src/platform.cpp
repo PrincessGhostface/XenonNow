@@ -1,6 +1,8 @@
 #include "platform.h"
 #include <stdio.h>
 #include <stdarg.h>
+#include "settings.h"
+#include "update.h"
 
 volatile bool g_quitRequested = false;
 volatile bool g_streaming = false;
@@ -13,10 +15,10 @@ static HANDLE logFile = INVALID_HANDLE_VALUE;
 static SOCKET logSocket = INVALID_SOCKET;
 static IN_ADDR localAddress;
 
-// The log file, debug output and broadcast are written by a thread of its own: each of them takes long enough to
-// stall the stream (a single OutputDebugString or broadcast took 10-60 ms while streaming)
+// The log file and broadcast are written by a thread of its own: each of them takes long enough to stall the stream
+// (a single broadcast took 10-60 ms while streaming)
 static std::string pendingFile;
-static std::string pendingSend;    // lines for the debugger and the broadcast, each ending in a newline
+static std::string pendingSend;    // lines for the broadcast, each ending in a newline
 static CRITICAL_SECTION fileLock;
 static HANDLE fileWake;
 
@@ -31,8 +33,8 @@ static void SendPending() {
 		if (end == std::string::npos)
 			end = lines.size();
 		std::string line = lines.substr(start, end - start);
-		OutputDebugStringA(line.c_str());
-		OutputDebugStringA("\n");
+		// No OutputDebugString: with the debug monitor (xbdm) loaded it traps into it and freezes the whole console, not
+		// only this thread. The 5 second stats lines in a row stalled decoding by 100-150 ms every time.
 		if (logSocket != INVALID_SOCKET) {
 			sockaddr_in to;
 			memset(&to, 0, sizeof(to));
@@ -86,6 +88,8 @@ void LogInit() {
 	HANDLE writer = CreateThread(nullptr, 64 * 1024, LogWriter, nullptr, CREATE_SUSPENDED, nullptr);
 	XSetThreadProcessor(writer, 1);
 	ResumeThread(writer);
+	// First line of every log, so a log someone shares says which version wrote it
+	Log("XenonNow v%s, built %s%s", XENONNOW_VERSION, __DATE__, GFN_DEVELOPER_OPTIONS ? ", developer build" : "");
 }
 
 void Log(const char* format, ...) {

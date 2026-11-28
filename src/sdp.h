@@ -23,6 +23,7 @@ bool ParseOffer(const std::string& sdp, Offer& offer, std::string& error);
 struct Answer {
 	std::string ufrag, pwd, fingerprint;
 	int width, height, fps, maxKbps;
+	int slices;    // slices per picture to ask the encoder for, one per decoder thread
 };
 
 // The standard WebRTC answer, one section per offered m= line

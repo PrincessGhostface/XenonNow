@@ -96,12 +96,12 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK };
+	ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING };
 const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
 	ROW_RECORD, ROW_BENCHMARK,
 #endif
-	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_SIGN_OUT };
+	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_SIGN_OUT };
 const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
 const char* const CATEGORIES[3] = { "Stream", "Decoder", "Account" };
 int settingsCategory, settingsRow;
@@ -784,7 +784,7 @@ void DrawDetail() {
 
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
-		"Record next game", "Decoder benchmark", "Sign out", "Update XenonNow", "Check for updates" };
+		"Record next game", "Decoder benchmark", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging" };
 	return names[row];
 }
 
@@ -795,11 +795,13 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_FPS: _snprintf(text, sizeof(text), "%d fps", settings.fps); break;
 	case ROW_BITRATE: _snprintf(text, sizeof(text), "%d Mbps", settings.maxKbps / 1000); break;
 	case ROW_THREADS: _snprintf(text, sizeof(text), "%d", settings.decodeThreads); break;
-	case ROW_DEBLOCKING: return settings.deblocking ? "On" : "Off";
+	case ROW_DEBLOCKING:
+		return settings.deblocking == DEBLOCK_AUTO ? "Auto" : settings.deblocking == DEBLOCK_ON ? "On" : "Off";
 	case ROW_RECORD: return settings.record ? "On" : "Off";
 	case ROW_BENCHMARK: return "Run";
 	case ROW_SIGN_OUT: return "Sign out";
 	case ROW_UPDATE_CHECK: return settings.checkUpdates ? "On" : "Off";
+	case ROW_LOGGING: return settings.detailedLog ? "On" : "Off";
 	case ROW_UPDATE: {
 		if (!settings.checkUpdates)
 			return "Checks are off";
@@ -816,9 +818,9 @@ std::string RowValue(SettingsRowId row) {
 
 const char* RowNote(SettingsRowId row) {
 	static const char* const threadNotes[3] = {
-		"Least delay, but too slow for most games.",
-		"Recommended: one picture of extra delay, fast enough for 960 \xC3\x97 544.",
-		"Two pictures of extra delay, more decoding speed for 1280 \xC3\x97 720.",
+		"One core decodes each picture: too slow for most games.",
+		"Recommended for 960 \xC3\x97 544: two cores share each picture.",
+		"Recommended for 1280 \xC3\x97 720: three cores share each picture.",
 	};
 	switch (row) {
 	case ROW_RESOLUTION:
@@ -831,14 +833,19 @@ const char* RowNote(SettingsRowId row) {
 		return settings.maxKbps > 5000 ? "Above 5 Mbps the console may not decode fast enough, so the picture can stutter."
 			: "Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
 	case ROW_DEBLOCKING:
-		return settings.deblocking ? "Smooths the edges between blocks. Costs some decoding time."
-			: "Faster decoding, but a blockier picture.";
+		return settings.deblocking == DEBLOCK_AUTO ? "Recommended: smooths the edges between blocks, and skips it while "
+				"the console falls behind, so busy scenes stutter less."
+			: settings.deblocking == DEBLOCK_ON ? "Always smooths the edges between blocks. Busy scenes can stutter."
+			: "Fastest decoding, but a blockier picture.";
 	case ROW_THREADS: return threadNotes[settings.decodeThreads - 1];
 	case ROW_RECORD: return "Saves the first 20 seconds of the next game's video for the decoder benchmark, then turns off.";
 	case ROW_BENCHMARK: return "Times the decoder on the recorded clip. Takes about a minute.";
 	case ROW_SIGN_OUT: return "Forget this console's GeForce NOW login. You'll sign in again with a code.";
 	case ROW_UPDATE_CHECK:
 		return "Looks for a new version on GitHub when XenonNow starts. Nothing installs unless you choose Update.";
+	case ROW_LOGGING:
+		return "Adds network and video details to XenonNow.log while you play. Turn it on when asked for help, play "
+			"until the problem happens, then send XenonNow.log and XenonNow.previous.log.";
 	case ROW_UPDATE:
 		if (!settings.checkUpdates)
 			return "Turn on Check for updates to look for new versions.";
@@ -866,7 +873,7 @@ const char* CategoryNote(int category) {
 	static const char* const notes[3] = {
 		"Picture size, frame rate and how much bandwidth the stream may use.",
 		"How the Xbox 360 decodes the video: speed against picture quality.",
-		"Your GeForce NOW login on this console, and updates.",
+		"Your GeForce NOW login on this console, updates and logging.",
 	};
 	return notes[category];
 }
@@ -878,8 +885,8 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 		Shape(Box(x, y, w, 64, 0x00000000, 10).Outline(2, ACCENT));
 	Text(x + 24, y + 17, LABEL, RowName(row), row == ROW_SIGN_OUT ? DANGER : TEXT);
 	std::string value = RowValue(row);
-	if (row == ROW_DEBLOCKING || row == ROW_RECORD || row == ROW_UPDATE_CHECK) {
-		Toggle(x + w - 88, y + 18, row == ROW_DEBLOCKING ? settings.deblocking : row == ROW_RECORD ? settings.record :
+	if (row == ROW_RECORD || row == ROW_UPDATE_CHECK || row == ROW_LOGGING) {
+		Toggle(x + w - 88, y + 18, row == ROW_RECORD ? settings.record : row == ROW_LOGGING ? settings.detailedLog :
 			settings.checkUpdates);
 	} else if (row == ROW_UPDATE) {
 		bool ready = settings.checkUpdates && UpdateInstallable();
@@ -1525,7 +1532,16 @@ void SettingsInput(WORD pressed) {
 			settings.maxKbps = BITRATE_CHOICES[(at + step + BITRATE_CHOICE_COUNT) % BITRATE_CHOICE_COUNT];
 			break;
 		}
-		case ROW_DEBLOCKING: settings.deblocking = !settings.deblocking; break;
+		case ROW_DEBLOCKING: {
+			// Steps Auto, On, Off
+			static const int order[3] = { DEBLOCK_AUTO, DEBLOCK_ON, DEBLOCK_OFF };
+			int at = 0;
+			for (int i = 0; i < 3; i++)
+				if (order[i] == settings.deblocking)
+					at = i;
+			settings.deblocking = order[(at + step + 3) % 3];
+			break;
+		}
 		case ROW_THREADS: settings.decodeThreads = (settings.decodeThreads - 1 + step + 3) % 3 + 1; break;
 		case ROW_RECORD: settings.record = !settings.record; break;
 		default: break;
@@ -1537,6 +1553,8 @@ void SettingsInput(WORD pressed) {
 		FinishMenu(MENU_BENCHMARK);
 		return;
 	}
+	if (row == ROW_LOGGING && (step || (pressed & XINPUT_GAMEPAD_A)))
+		settings.detailedLog = !settings.detailedLog;
 	if (row == ROW_UPDATE_CHECK && (step || (pressed & XINPUT_GAMEPAD_A))) {
 		settings.checkUpdates = !settings.checkUpdates;
 		if (settings.checkUpdates)

@@ -26,10 +26,10 @@ extern "C" volatile long gfn_pthread_next;
 
 namespace {
 
-// FFmpeg's frame threads, one on each hardware thread of the third core (see tools/xbmc360-pthreads-affinity.patch).
-// Frame threads hand each picture out one packet late, a frame of delay; the Decoder threads setting at 1 decodes
-// on a single thread instead, on the third core, and 3 adds a thread on hardware thread 3: another frame of delay, but
-// more pictures per second for 720p.
+// FFmpeg's slice threads, on hardware threads 4 and 5 (the third core) and 3 (see tools/xbmc360-pthreads-affinity.patch).
+// GeForce NOW encodes as many slices per picture as there are decoder threads (gfn.cpp asks for them), so the threads
+// share every picture: it's done sooner and handed out at once, with no frames of delay. The Decoder threads setting at
+// 1 decodes on a single thread, on the third core.
 const int DECODE_THREADS = 2;
 const int MAX_DECODE_THREADS = 3;
 int decodeThreads;
@@ -39,11 +39,22 @@ const size_t MAX_QUEUE = 8;
 const int BUFFERS = 5;
 // Further behind than this, the renderer jumps ahead to keep the delay down
 const unsigned int MAX_BACKLOG = 1;
+// Deblocking on Auto: with this many pictures waiting behind the one being decoded, it's skipped (about a fifth of the
+// decoding time), and it comes back after this many pictures in a row with none waiting. The pictures in between are a
+// little blockier, and as they're references the next ones are too, until a keyframe.
+const size_t DEBLOCK_SKIP_BACKLOG = 2;
+const int DEBLOCK_CALM_PICTURES = 30;
+int deblockMode;
+bool deblockSkipping;
+int deblockCalm;
+
+const int TRACKED_SLICES = 4;
 
 struct AccessUnit {
 	std::vector<unsigned char> data;
 	bool key;
 	DWORD arrived;
+	unsigned int sliceBytes[TRACKED_SLICES];
 };
 
 // Depacketizer state, network thread only
@@ -51,6 +62,7 @@ std::vector<unsigned char> au;
 uint32_t auTimestamp;
 bool auBroken, auKey, fuActive, haveSeq, waitKeyframe, needKeyframe;
 int auSlices;    // slice NAL units in the picture being assembled
+size_t auNalStart, auSliceStarts[TRACKED_SLICES + 1];
 uint16_t nextSeq;
 
 // Shared between the threads
@@ -66,7 +78,10 @@ VideoStats stats;
 unsigned char* buffers[BUFFERS];
 unsigned int numbers[BUFFERS];
 DWORD arrivals[BUFFERS];    // when each picture's last packet came in
-DWORD lastShown, lastArrival;
+DWORD decodeStarts[BUFFERS], decodeEnds[BUFFERS], storedAt[BUFFERS];    // for the gap breakdown in VideoStats
+unsigned int storedSliceBytes[BUFFERS][TRACKED_SLICES];
+bool storedKey[BUFFERS];
+DWORD lastShown, lastArrival, lastShownArrival, lastStatsCall;
 int bufferWidth, bufferHeight;
 int newest = -1, reading = -1;
 // The stream's colour signalling, from the decoder
@@ -133,13 +148,19 @@ void SaveRecording() {
 
 void AppendStartCode() {
 	static const unsigned char code[4] = { 0, 0, 0, 1 };
+	auNalStart = au.size();
 	au.insert(au.end(), code, code + 4);
 }
 
 void NoteNal(unsigned char header) {
 	unsigned int type = header & 0x1F;
-	if (type == 1 || type == 5)
+	if (type == 1 || type == 5) {
+		if (auSlices <= TRACKED_SLICES)
+			auSliceStarts[auSlices] = auNalStart;
 		auSlices++;
+	} else if (auSlices && auSlices <= TRACKED_SLICES) {
+		auSliceStarts[auSlices] = auNalStart;    // a slice ends where the next NAL unit starts
+	}
 	if (type == 5 || type == 7)
 		auKey = true;
 }
@@ -178,6 +199,10 @@ void FinishAccessUnit() {
 			needKeyframe = true;
 		}
 		AccessUnit* unit = new AccessUnit;
+		for (int i = 0; i < TRACKED_SLICES; i++) {
+			size_t end = i + 1 < auSlices && i + 1 <= TRACKED_SLICES ? auSliceStarts[i + 1] : au.size();
+			unit->sliceBytes[i] = i < auSlices && end > auSliceStarts[i] ? (unsigned int)(end - auSliceStarts[i]) : 0;
+		}
 		unit->data.swap(au);
 		unit->data.resize(unit->data.size() + FF_INPUT_BUFFER_PADDING_SIZE, 0);
 		unit->key = auKey;
@@ -193,7 +218,7 @@ void FinishAccessUnit() {
 	auSlices = 0;
 }
 
-void StorePicture(DWORD arrived) {
+void StorePicture(DWORD arrived, DWORD decodeStart, DWORD decodeEnd, const unsigned int* sliceBytes, bool key) {
 	int w = context->width, h = context->height;
 	if (!colourLogged) {
 		colourLogged = true;
@@ -242,6 +267,11 @@ void StorePicture(DWORD arrived) {
 	newest = target;
 	numbers[target] = ++pictureNumber;
 	arrivals[target] = arrived;
+	decodeStarts[target] = decodeStart;
+	decodeEnds[target] = decodeEnd;
+	storedAt[target] = Ms();
+	memcpy(storedSliceBytes[target], sliceBytes, sizeof(storedSliceBytes[target]));
+	storedKey[target] = key;
 	LeaveCriticalSection(&lock);
 }
 
@@ -260,13 +290,29 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 		while (!stopping) {
 			EnterCriticalSection(&lock);
 			AccessUnit* unit = nullptr;
+			size_t waiting = 0;
 			if (!queue.empty()) {
 				unit = queue.front();
 				queue.pop_front();
+				waiting = queue.size();
 			}
 			LeaveCriticalSection(&lock);
 			if (!unit)
 				break;
+			// FFmpeg passes skip_loop_filter on to its frame threads with each packet
+			if (deblockMode == DEBLOCK_AUTO) {
+				if (!deblockSkipping && waiting >= DEBLOCK_SKIP_BACKLOG) {
+					deblockSkipping = true;
+					context->skip_loop_filter = AVDISCARD_ALL;
+				} else if (deblockSkipping) {
+					deblockCalm = waiting ? 0 : deblockCalm + 1;
+					if (deblockCalm >= DEBLOCK_CALM_PICTURES) {
+						deblockSkipping = false;
+						deblockCalm = 0;
+						context->skip_loop_filter = AVDISCARD_DEFAULT;
+					}
+				}
+			}
 			AVPacket packet;
 			av_init_packet(&packet);
 			packet.data = &unit->data[0];
@@ -279,6 +325,9 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 			DWORD start = Ms();
 			int result = avcodec_decode_video2(context, picture, &gotPicture, &packet);
 			DWORD took = Ms() - start;
+			unsigned int slices[TRACKED_SLICES];
+			memcpy(slices, unit->sliceBytes, sizeof(slices));
+			bool key = unit->key;
 			delete unit;
 			EnterCriticalSection(&lock);
 			stats.decodeMsTotal += took;
@@ -286,13 +335,16 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 				stats.decodeMsMax = took;
 			if (took > stats.windowDecodeMs)
 				stats.windowDecodeMs = took;
+			if (deblockSkipping)
+				stats.unfiltered++;
 			if (result < 0)
 				stats.decodeErrors++;
 			else if (gotPicture)
 				stats.decoded++;
 			LeaveCriticalSection(&lock);
 			if (result >= 0 && gotPicture)
-				StorePicture(picture->pkt_pts != AV_NOPTS_VALUE ? (DWORD)picture->pkt_pts : 0);
+				StorePicture(picture->pkt_pts != AV_NOPTS_VALUE ? (DWORD)picture->pkt_pts : 0, start, start + took, slices,
+					key);
 		}
 	}
 	return 0;
@@ -506,24 +558,33 @@ bool VideoStart(std::string& error, const Settings& settings) {
 	if (settings.decodeThreads >= 1 && settings.decodeThreads <= MAX_DECODE_THREADS)
 		decodeThreads = settings.decodeThreads;
 	context->thread_count = decodeThreads;
-	context->thread_type = decodeThreads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
+	// Slice threads deblock each slice on its own (CODEC_FLAG2_FAST below): the edges where slices meet aren't smoothed
+	context->thread_type = decodeThreads > 1 ? FF_THREAD_SLICE : 0;
 	context->flags2 |= CODEC_FLAG2_FAST;
-	if (!settings.deblocking) {
+	deblockMode = settings.deblocking;
+	deblockSkipping = false;
+	deblockCalm = 0;
+	if (deblockMode == DEBLOCK_OFF) {
 		context->skip_loop_filter = AVDISCARD_ALL;
 		Log("Video: deblocking off");
+	} else {
+		Log("Video: deblocking %s", deblockMode == DEBLOCK_AUTO ? "on, skipped while the decoder is behind" : "on");
 	}
 	au.clear();
 	auBroken = auKey = fuActive = haveSeq = false;
 	waitKeyframe = true;
 	needKeyframe = false;
 	memset(&stats, 0, sizeof(stats));
-	lastShown = lastArrival = 0;
+	lastShown = lastArrival = lastShownArrival = 0;
 	colourLogged = fullRange = bt601 = false;
 	stopping = false;
 	decoderThread = CreateThread(nullptr, 256 * 1024, DecodeThread, codec, CREATE_SUSPENDED, nullptr);
 	// It mostly waits on FFmpeg's threads, so it shares the first core with the renderer and leaves the third to them
 	// On a single thread it does the decoding itself, so it gets the third core
 	XSetThreadProcessor(decoderThread, decodeThreads > 1 ? 1 : 4);
+	// It sleeps while the slice threads work, but when it wakes it must not wait behind the audio, signalling and log
+	// threads on its hardware thread: each picture waits for it to hand out the slices and copy the result
+	SetThreadPriority(decoderThread, THREAD_PRIORITY_ABOVE_NORMAL);
 	ResumeThread(decoderThread);
 	WaitForSingleObject(opened, INFINITE);
 	if (!openOk) {
@@ -599,6 +660,7 @@ VideoStats VideoGetStats() {
 	stats.latencyMsTotal = stats.latencyCount = stats.latencyMsMax = 0;
 	stats.arriveGapMs = stats.windowDecodeMs = stats.windowQueueMax = 0;
 	stats.renderMs = 0;
+	lastStatsCall = Ms();
 	LeaveCriticalSection(&lock);
 	return copy;
 }
@@ -623,9 +685,20 @@ bool VideoLockFrame(VideoFrame& frame, unsigned int after) {
 	stats.shown++;
 	if (after && numbers[chosen] > after + 1)
 		stats.notShown += numbers[chosen] - after - 1;
-	if (lastShown && now - lastShown > stats.showGapMs)
+	if (lastShown && now - lastShown > stats.showGapMs) {
 		stats.showGapMs = now - lastShown;
+		DWORD arrived = arrivals[chosen];
+		stats.gapArriveMs = arrived && lastShownArrival ? arrived - lastShownArrival : 0;
+		stats.gapQueueMs = arrived ? decodeStarts[chosen] - arrived : 0;
+		stats.gapDecodeMs = decodeEnds[chosen] - decodeStarts[chosen];
+		stats.gapStoreMs = storedAt[chosen] - decodeEnds[chosen];
+		stats.gapShowMs = now - storedAt[chosen];
+		memcpy(stats.gapSliceBytes, storedSliceBytes[chosen], sizeof(stats.gapSliceBytes));
+		stats.gapKey = storedKey[chosen];
+		stats.gapAtMs = lastStatsCall ? now - lastStatsCall : 0;
+	}
 	lastShown = now;
+	lastShownArrival = arrivals[chosen];
 	if (arrivals[chosen]) {
 		DWORD latency = now - arrivals[chosen];
 		stats.latencyMsTotal += latency;

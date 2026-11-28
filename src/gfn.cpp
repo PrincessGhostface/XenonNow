@@ -813,12 +813,17 @@ void LogMediaStats(Media* media, DWORD since) {
 	memset(&loopPeaks, 0, sizeof(loopPeaks));
 	VideoStats v = VideoGetStats();
 	Log("Video: %u frames in, %u decoded (%u keyframes), dropped %u (%u before the first keyframe, %u queue full), "
-		"%u damaged, %u errors, decode %u ms avg %u max, shown %u, not shown %u, longest gap on screen %u ms", v.accessUnits,
-		v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue, v.damaged, v.decodeErrors,
-		v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax, v.shown, v.notShown, v.showGapMs);
+		"%u damaged, %u errors, decode %u ms avg %u max, shown %u, not shown %u, longest gap on screen %u ms, "
+		"%u without deblocking", v.accessUnits, v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue,
+		v.damaged, v.decodeErrors, v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax, v.shown, v.notShown,
+		v.showGapMs, v.unfiltered);
 	Log("Delay: arrival to screen %u ms avg %u max, longest wait for a picture from the network %u ms, slowest decode %u ms, "
 		"deepest queue %u, slowest screen refresh %u ms, %u-%u slices per picture", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
 		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs, v.slicesMin, v.slicesMax);
+	Log("Gap: longest %u ms on screen; its picture arrived %u ms after the one before, waited %u ms for the decoder, "
+		"decoded in %u ms, copied in %u ms, shown %u ms later; %s, slices %u %u %u %u bytes; ended %u ms into the window", v.showGapMs, v.gapArriveMs,
+		v.gapQueueMs, v.gapDecodeMs, v.gapStoreMs, v.gapShowMs, v.gapKey ? "keyframe" : "not a keyframe",
+		v.gapSliceBytes[0], v.gapSliceBytes[1], v.gapSliceBytes[2], v.gapSliceBytes[3], v.gapAtMs);
 	AudioStats a = AudioGetStats();
 	Log("Audio: %u packets, %u decoded, %u filled in, %u dropped, %u errors, %u underruns, most queued %u ms", a.packets,
 		a.decoded, a.concealed, a.dropped, a.errors, a.underruns, a.queuedMsMax);
@@ -922,6 +927,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	answer.height = streamHeight;
 	answer.fps = settings.fps;
 	answer.maxKbps = settings.maxKbps;
+	// One slice per decoder thread: each thread decodes its own part of every picture (see video.cpp)
+	answer.slices = settings.decodeThreads >= 1 && settings.decodeThreads <= 3 ? settings.decodeThreads : 2;
 	std::string answerSdp = BuildAnswer(offer, answer);
 	WriteFileString("game:\\answer.sdp", answerSdp);
 	SignalingSendPeer(sig, "{\"type\":\"answer\",\"sdp\":" + JsonQuote(answerSdp) + ",\"nvstSdp\":" +
@@ -985,7 +992,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			g_streaming = true;
 			UiSetStatus("Receiving the stream");
 		}
-		if (connectedAt && Ms() - lastStats >= 5000) {
+		// Every 5 seconds with Detailed logging on; the summary when the stream ends is always logged
+		if (connectedAt && settings.detailedLog && Ms() - lastStats >= 5000) {
 			LogMediaStats(media, connectedAt);
 			SctpStats sctp;
 			memset(&sctp, 0, sizeof(sctp));

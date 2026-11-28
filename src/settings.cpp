@@ -35,7 +35,7 @@ Settings SettingsLoad() {
 	// Before the settings screen these were files next to default.xex
 	std::string flag;
 	s.hd = ReadFileString("game:\\hd.txt", flag);
-	s.deblocking = !ReadFileString("game:\\fastdecode.txt", flag);
+	s.deblocking = ReadFileString("game:\\fastdecode.txt", flag) ? DEBLOCK_OFF : DEBLOCK_AUTO;
 	s.record = ReadFileString("game:\\record.txt", flag);
 	s.decodeThreads = 2;
 	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 && atoi(flag.c_str()) <= 3)
@@ -43,15 +43,19 @@ Settings SettingsLoad() {
 	s.maxKbps = 8000;
 	s.fps = 30;
 	s.checkUpdates = true;
+	s.detailedLog = GFN_DEVELOPER_OPTIONS != 0;    // on for test builds, off for players until someone needs it
 	std::string text;
 	if (!ReadFileString(PATH, text))
 		return s;
 	std::string value = Value(text, "resolution");
 	if (!value.empty())
 		s.hd = value == "1280x720";
+	// "on" was saved before Auto existed, when it was the default: those players get Auto, and "always" is On now
 	value = Value(text, "deblocking");
-	if (!value.empty())
-		s.deblocking = value != "off";
+	if (value == "off")
+		s.deblocking = DEBLOCK_OFF;
+	else if (value == "always")
+		s.deblocking = DEBLOCK_ON;
 	value = Value(text, "fps");
 	if (value == "60")
 		s.fps = 60;
@@ -64,6 +68,9 @@ Settings SettingsLoad() {
 	value = Value(text, "update_check");
 	if (!value.empty())
 		s.checkUpdates = value != "off";
+	value = Value(text, "detailed_log");
+	if (!value.empty())
+		s.detailedLog = value == "on";
 	value = Value(text, "max_kbps");
 	int kbps = atoi(value.c_str());
 	for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
@@ -78,8 +85,10 @@ Settings SettingsLoad() {
 bool SettingsSave(const Settings& s) {
 	char text[256];
 	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\ndecode_threads=%d\r\n"
-		"record=%s\r\nupdate_check=%s\r\n", s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps,
-		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.checkUpdates ? "on" : "off");
+		"record=%s\r\nupdate_check=%s\r\ndetailed_log=%s\r\n", s.hd ? "1280x720" : "960x544",
+		s.deblocking == DEBLOCK_OFF ? "off" : s.deblocking == DEBLOCK_ON ? "always" : "auto", s.fps,
+		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.checkUpdates ? "on" : "off",
+		s.detailedLog ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
 	if (!WriteFileString(PATH, text))
 		return false;

@@ -225,10 +225,11 @@ std::string BuildNvstSdp(const Offer& offer, const Answer& a) {
 		"a=video.encoderCscMode:3\r\na=video.dynamicRangeMode:0\r\na=video.bitDepth:8\r\na=video.scalingFeature1:0\r\n"
 		"a=video.prefilterParams.prefilterModel:0\r\na=vqos.bllFec.enable:0\r\n";
 	sdp += Format("a=video.clientViewportWd:%d\r\na=video.clientViewportHt:%d\r\na=video.maxFPS:%d\r\n"
-		"a=video.maxNumReferenceFrames:4\r\na=video.initialBitrateKbps:%d\r\na=video.initialPeakBitrateKbps:%d\r\n"
+		"a=video.maxNumReferenceFrames:4\r\na=video.videoEncoderSlicesPerFrame:%d\r\n"
+		"a=video.initialBitrateKbps:%d\r\na=video.initialPeakBitrateKbps:%d\r\n"
 		"a=vqos.bw.maximumBitrateKbps:%d\r\na=vqos.bw.minimumBitrateKbps:%d\r\na=vqos.bw.peakBitrateKbps:%d\r\n"
-		"a=vqos.bw.serverPeakBitrateKbps:%d\r\n", a.width, a.height, a.fps, initialKbps, a.maxKbps, a.maxKbps, minKbps,
-		a.maxKbps, a.maxKbps);
+		"a=vqos.bw.serverPeakBitrateKbps:%d\r\n", a.width, a.height, a.fps, a.slices > 0 ? a.slices : 1, initialKbps,
+		a.maxKbps, a.maxKbps, minKbps, a.maxKbps, a.maxKbps);
 	sdp += "a=vqos.bw.enableBandwidthEstimation:1\r\na=vqos.bw.disableBitrateLimit:0\r\n"
 		"m=audio 0 RTP/AVP\r\na=msid:audio\r\nm=application 0 RTP/AVP\r\na=msid:input_1\r\n";
 	sdp += Format("a=ri.partialReliableThresholdMs:%d\r\na=ri.hidDeviceMask:%s\r\na=ri.enablePartiallyReliableTransferGamepad:%s\r\n"
