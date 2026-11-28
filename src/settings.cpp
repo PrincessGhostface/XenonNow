@@ -43,7 +43,7 @@ Settings SettingsLoad() {
 	s.maxKbps = 8000;
 	s.fps = 30;
 	s.checkUpdates = true;
-	s.detailedLog = GFN_DEVELOPER_OPTIONS != 0;    // on for test builds, off for players until someone needs it
+	s.detailedLog = false;    // off until someone needs it for a bug report
 	std::string text;
 	if (!ReadFileString(PATH, text))
 		return s;
