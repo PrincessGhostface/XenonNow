@@ -103,7 +103,8 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 - **WebRTC from scratch:** ICE, DTLS-SRTP (mbedTLS) and SCTP data channels, written for the console. It has no
   browser engine to borrow.
 - **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
-  split over decoder threads on the 360's hardware threads.
+  split over decoder threads on the 360's hardware threads. Its CABAC decoder keeps its state in registers, because
+  storing a value and loading it straight back stalls the 360's CPU for dozens of cycles.
 - **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the inverse transform
   (IDCT), the deblocking filter and memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no
   integer multiply, so the filters use shifts and adds.

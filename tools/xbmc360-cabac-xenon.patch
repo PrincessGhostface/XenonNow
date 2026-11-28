@@ -1,0 +1,150 @@
+diff --git a/libraries/ffmpeg/libavcodec/cabac_functions.h b/libraries/ffmpeg/libavcodec/cabac_functions.h
+index ee70fcf..5135042 100644
+--- a/libraries/ffmpeg/libavcodec/cabac_functions.h
++++ b/libraries/ffmpeg/libavcodec/cabac_functions.h
+@@ -60,6 +60,45 @@ static inline void renorm_cabac_decoder_once(CABACContext *c){
+         refill(c);
+ }
+ 
++#if defined(_XBOX) && CABAC_BITS == 16 && !defined(get_cabac_inline)
++/* XenonNow: the same arithmetic as below, on local copies of low and range. Written through c, the compiler stores
++ * them and loads them straight back around the *state byte store (a uint8_t store could alias them), and on the Xbox
++ * 360's CPU each such load-hit-store stalls for dozens of cycles. Now they're loaded once and stored once. */
++#define get_cabac_inline get_cabac_inline_xenon
++static av_always_inline int get_cabac_inline_xenon(CABACContext *c, uint8_t * const state){
++    int low = c->low, range = c->range;
++    int s = *state;
++    int RangeLPS= ff_h264_lps_range[2*(range&0xC0) + s];
++    int bit, lps_mask, shift;
++
++    range -= RangeLPS;
++    lps_mask= ((range<<(CABAC_BITS+1)) - low)>>31;
++
++    low -= (range<<(CABAC_BITS+1)) & lps_mask;
++    range += (RangeLPS - range) & lps_mask;
++
++    s^=lps_mask;
++    *state= (ff_h264_mlps_state+128)[s];
++    bit= s&1;
++
++    shift= ff_h264_norm_shift[range];
++    range<<= shift;
++    low  <<= shift;
++    if(!(low & CABAC_MASK)){
++        const uint8_t *bytestream = c->bytestream;
++        int i, x;
++        x= low ^ (low-1);
++        i= 7 - ff_h264_norm_shift[x>>(CABAC_BITS-1)];
++        x= -CABAC_MASK + (bytestream[0]<<9) + (bytestream[1]<<1);
++        low += x<<i;
++        c->bytestream = bytestream + CABAC_BITS/8;
++    }
++    c->range = range;
++    c->low = low;
++    return bit;
++}
++#endif
++
+ #ifndef get_cabac_inline
+ static void refill2(CABACContext *c){
+     int i, x;
+@@ -111,6 +150,42 @@ static int av_unused get_cabac(CABACContext *c, uint8_t * const state){
+     return get_cabac_inline(c,state);
+ }
+ 
++#ifdef _XBOX
++/* XenonNow: on locals, as get_cabac_inline_xenon above */
++static av_always_inline int get_cabac_bypass(CABACContext *c){
++    int low = c->low + c->low, range;
++
++    if(!(low & CABAC_MASK)){
++        low += (c->bytestream[0]<<9) + (c->bytestream[1]<<1) - CABAC_MASK;
++        c->bytestream += CABAC_BITS / 8;
++    }
++
++    range= c->range<<(CABAC_BITS+1);
++    if(low < range){
++        c->low = low;
++        return 0;
++    }else{
++        c->low = low - range;
++        return 1;
++    }
++}
++#define get_cabac_bypass_sign get_cabac_bypass_sign_xenon
++static av_always_inline int get_cabac_bypass_sign_xenon(CABACContext *c, int val){
++    int low = c->low + c->low, range, mask;
++
++    if(!(low & CABAC_MASK)){
++        low += (c->bytestream[0]<<9) + (c->bytestream[1]<<1) - CABAC_MASK;
++        c->bytestream += CABAC_BITS / 8;
++    }
++
++    range= c->range<<(CABAC_BITS+1);
++    low -= range;
++    mask= low >> 31;
++    range &= mask;
++    c->low = low + range;
++    return (val^mask)-mask;
++}
++#else
+ static int av_unused get_cabac_bypass(CABACContext *c){
+     int range;
+     c->low += c->low;
+@@ -126,6 +201,7 @@ static int av_unused get_cabac_bypass(CABACContext *c){
+         return 1;
+     }
+ }
++#endif
+ 
+ 
+ #ifndef get_cabac_bypass_sign
+diff --git a/libraries/ffmpeg/libavcodec/h264_cabac.c b/libraries/ffmpeg/libavcodec/h264_cabac.c
+index 1f41751..f4dc337 100644
+--- a/libraries/ffmpeg/libavcodec/h264_cabac.c
++++ b/libraries/ffmpeg/libavcodec/h264_cabac.c
+@@ -1555,6 +1555,23 @@ static av_always_inline int get_cabac_cbf_ctx( H264Context *h, int cat, int idx,
+     return base_ctx[cat] + ctx;
+ }
+ 
++#ifdef _XBOX
++/* XenonNow: inline get_cabac in the residual decoder, so its stack copy of the CABAC context can stay in registers
++ * from one bin to the next instead of going through memory for every call */
++#define get_cabac get_cabac_inline
++/* The run of "level > n" bins all use one context: keep its state in a register for the run rather than storing the
++ * byte and loading it straight back for every bin */
++static av_always_inline int get_cabac_gt1_run_xenon(CABACContext *c, uint8_t *ctx, int coeff_abs){
++    uint8_t state = *ctx;
++    while( coeff_abs < 15 && get_cabac_inline( c, &state ) )
++        coeff_abs++;
++    *ctx = state;
++    return coeff_abs;
++}
++#define CABAC_GT1_RUN(c, ctx, coeff_abs) coeff_abs = get_cabac_gt1_run_xenon(c, ctx, coeff_abs)
++#else
++#define CABAC_GT1_RUN(c, ctx, coeff_abs) while( coeff_abs < 15 && get_cabac( c, ctx ) ) coeff_abs++
++#endif
+ static av_always_inline void
+ decode_cabac_residual_internal(H264Context *h, int16_t *block,
+                                int cat, int n, const uint8_t *scantable,
+@@ -1702,9 +1719,7 @@ decode_cabac_residual_internal(H264Context *h, int16_t *block,
+             ctx = coeff_abs_levelgt1_ctx[is_dc && chroma422][node_ctx] + abs_level_m1_ctx_base; \
+             node_ctx = coeff_abs_level_transition[1][node_ctx]; \
+ \
+-            while( coeff_abs < 15 && get_cabac( CC, ctx ) ) { \
+-                coeff_abs++; \
+-            } \
++            CABAC_GT1_RUN( CC, ctx, coeff_abs ); \
+ \
+             if( coeff_abs >= 15 ) { \
+                 int j = 0; \
+@@ -1739,6 +1754,9 @@ decode_cabac_residual_internal(H264Context *h, int16_t *block,
+ #endif
+ 
+ }
++#ifdef _XBOX
++#undef get_cabac
++#endif
+ 
+ static void decode_cabac_residual_dc_internal(H264Context *h, int16_t *block,
+                                               int cat, int n,

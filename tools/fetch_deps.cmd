@@ -39,6 +39,9 @@ if errorlevel 1 (echo Applying the H.264 reorder patch failed & exit /b 1)
 rem Hooks XenonNow's VMX128 motion compensation (vmx\*.c, built by tools\build_ffmpeg.py) into FFmpeg
 git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-vmx.patch"
 if errorlevel 1 (echo Applying the H.264 VMX patch failed & exit /b 1)
+rem Keeps the CABAC decoder's state in registers on Xenon instead of storing and reloading it for every bin
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-cabac-xenon.patch"
+if errorlevel 1 (echo Applying the CABAC patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg
 
