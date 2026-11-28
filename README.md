@@ -1,28 +1,65 @@
 # XenonNow
 
-An unofficial GeForce NOW client for the Xbox 360 (BadUpdate / RGH, dashboard XEX). Work in progress: it signs in,
-lists your GeForce NOW library and the catalog, streams the game's video and sound, and sends your controller to the
-game, or uses it as a mouse and keyboard.
+**Cloud gaming on the Xbox 360.** XenonNow is an unofficial GeForce NOW client that runs as a homebrew app on a
+modded Xbox 360. It signs in to your account, shows your library and the catalog, and streams your PC games to the
+console with sound and controller input.
 
-Not affiliated with NVIDIA. You need your own NVIDIA account. NVIDIA's terms of use don't allow unofficial clients,
-so use a spare account.
+<p align="center">
+  <img src="docs/images/library.png" alt="XenonNow's game list on the Xbox 360" width="49%">
+  <img src="docs/images/game-page.png" alt="A game's page in XenonNow" width="49%">
+</p>
 
-- `docs/FEASIBILITY.md`: how GeForce NOW works, what the 360 can do, the plan and milestones
-- `tools/gfnproto.py`: PC prototype of milestone 1 (sign-in, session, signalling offer), Python standard library only
+> Not affiliated with or endorsed by NVIDIA. You need your own GeForce NOW account. NVIDIA's terms of use don't
+> allow unofficial clients, so consider using a spare account.
 
-Tokens and session dumps go to `secrets/` and `build/`, which git ignores. On the console the login is saved as
-`tokens.json` next to the XEX.
+## Why
 
-## Status
+It started when I saw Orbita and wanted to find out, for fun, how far the Xbox 360 can be pushed: could a 2005
+console run my whole modern library? Two weeks later it does. The 360's three PowerPC cores decode the H.264 stream
+in software, with hand-written VMX128 code for the hottest parts of the decoder.
 
-| Milestone | State |
-|---|---|
-| 1. Sign-in, session, signalling offer | works on the console |
-| 2. ICE, DTLS-SRTP, decrypted H.264 | works on the console |
-| 3. Decoding and showing the video | works on the console, about 20 ms per 960x544 frame |
-| 4. Sound (Opus) | works on the console |
-| 5. Controller input (data channel) | works on the console, also as mouse and keyboard |
-| 6. An app around it (game list, settings) | works on the console |
+## Features
+
+- **Sign in on your phone:** scan the QR code on the screen or type the short code at the link shown.
+- **Your games:** Home has Continue playing, Popular on XenonNow and genre rows (Action, RPG, Shooter, Racing and
+  more). Library and All games are searchable grids, and each game has its own page with its art and description.
+- **Streaming:** video at 960 x 544 or 1280 x 720 and 30 fps, Opus sound, and your controller sent straight to the
+  game.
+- **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven
+  mouse cursor and an on-screen keyboard.
+- **Settings:** resolution, frame rate, max bitrate, deblocking and decoder threads.
+
+## Requirements
+
+- An Xbox 360 that runs unsigned code (RGH/JTAG, or BadUpdate)
+- A GeForce NOW account
+- A wired connection is best. On Wi-Fi, a lower max bitrate in Settings keeps the picture smoother.
+
+## Install
+
+1. Download `XenonNow-v0.1.zip` from [Releases](../../releases).
+2. Copy the `XenonNow` folder to your console, for example to `Hdd:\Apps\XenonNow` or a USB drive.
+3. Launch `default.xex` from your dashboard or XeXMenu.
+4. Sign in with your phone, pick a game and play.
+
+## Controls
+
+| Where | Button | Does |
+|---|---|---|
+| Menus | D-pad / left stick | Move |
+| Menus | A / B | Open / back |
+| Menus | LB / RB | Change tabs |
+| Menus | Y | Search |
+| Menus | Back | Quit |
+| In a game | Back + Start | Side menu: mouse, keyboard, exit game |
+| In a game | Hold Back + Start for 3 s | Force-quit the game |
+
+## Known limits
+
+- 960 x 544 at 30 fps plays best. 1280 x 720 and busy scenes can stutter, because the console decodes every frame
+  on its CPU.
+- 60 fps is experimental: the console can't decode that fast yet.
+- Above 5 Mbps the decoder may fall behind. The server can also lower the bitrate when the connection struggles.
 
 ## Building
 
@@ -35,48 +72,28 @@ python -I tools\build_opus.py
 build.cmd
 ```
 
-Output: `build\XenonNow.xex`. Copy it to the console as `XenonNow\default.xex` and launch it from the dashboard or
-XeXMenu. `python -I tools\loglisten.py` on the PC shows the console's log, and `tools\xbdm.py` copies and launches
-builds over the network on consoles running xbdm.
+The output is `build\XenonNow.xex`: copy it to the console as `XenonNow\default.xex`. `python -I tools\loglisten.py`
+shows the console's log on the PC, and `tools\xbdm.py` copies and launches builds over the network on consoles
+running xbdm.
 
-## Using it
+Developer options are behind `GFN_DEVELOPER_OPTIONS` in `src/settings.h`. With it on, Settings gets Record next game
+and a decoder benchmark, and pressing both sticks saves a screenshot to `screenshots\` next to the XEX. Release
+builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 
-The interface is XenonNow: a 1920x1080 layout (from the Penpot design) drawn on the GPU in Inter and Sora, scaled to
-720p when the console outputs that.
+## How it works
 
-- Tabs: Home (recently played, your library, popular games), Library, All games and Settings. Up from the top row
-  reaches the tabs, left/right change them, down or A goes back in; LB/RB change tabs from anywhere. Both lists load
-  at startup.
-- A on a game opens its page: its big picture, description (down shows all of it) and PLAY. B goes back.
-- Y searches the list (Library or All games) with an on-screen keyboard. Back asks whether to quit.
-- Game pictures come from NVIDIA's image server over three kept-open connections while a menu is up.
-- Settings: choose a category, A to change its settings, B back (saves to `settings.txt`):
-  - Stream: resolution, frame rate, max bitrate.
-  - Decoder: deblocking, decoder threads (1-3: each one past the first adds a picture of delay; 2 is the default, 3
-    helps at 1280x720).
-  - Developer, only with `GFN_DEVELOPER_OPTIONS` (settings.h, on now): Record next game saves the first 20 seconds
-    of the next game's video as `record.avc`; Decoder benchmark times plain C against VMX on one to three threads on
-    it, with a checksum of every picture.
-  - Account: sign out.
-- In a game, Back + Start opens a side menu: back to game, mouse cursor (left stick moves, A/B/X click, d-pad arrow
-  keys, Y keyboard), keyboard (A types, X backspace, Y space, LB shift, RB enter, B closes; Ctrl and Alt work like
-  Shift, for the next key) and exit game, which asks first. A tip shows the button combination for the first 8
-  seconds of each game. Holding Back + Start for 3 seconds force-quits. After a game the app restarts into the list.
-- On the console's Wi-Fi, a lower max bitrate (down to 1 Mbps) keeps the picture smoother; the server may also lower
-  it to a quarter of the max when the connection struggles.
-- `bench.txt` next to `default.xex` skips signing in and runs the decoder benchmark straight away. The older
-  `decodethreads.txt`, `record.txt`, `hd.txt` and `fastdecode.txt` files are read once as the
-  settings' starting values, then removed when the settings are first saved.
+- **Sign-in and sessions** follow GeForce NOW's web client: OAuth device sign-in, then a CloudMatch session for the
+  chosen game.
+- **WebRTC from scratch:** ICE, DTLS-SRTP (mbedTLS) and SCTP data channels, written for the console. It has no
+  browser engine to borrow.
+- **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
+  split over decoder threads on the 360's hardware threads.
+- **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the deblocking filter and
+  memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no integer multiply, so the filters use
+  shifts and adds.
+- **UI:** a 1920 x 1080 layout drawn on the GPU in Inter and Sora, scaled to 720p when the console outputs that.
 
-## Decoder speed-ups
-
-- `tools/xbmc360-h264-never-reorder.patch` hands each picture out as soon as it's decoded: the stream has no
-  B-frames, and FFmpeg otherwise holds pictures back a frame or more.
-- `vmx/` holds VMX128 versions of the decoder's hot spots, bit for bit the same as FFmpeg's C, hooked in by
-  `tools/xbmc360-h264-vmx.patch`. VMX128 has no integer multiplies, so the filters use shifts and adds. So far: luma
-  quarter-pixel and chroma eighth-pixel motion compensation, the deblocking filter, and memory prefetch for motion
-  compensation. On a 1.35 Mbps Fortnite recording at 960x544, one thread went from 19.0 to 16.8 ms per picture;
-  most of what's left is CABAC parsing and per-macroblock work in C. The Decoder benchmark setting runs the self-tests and timings.
+`docs/FEASIBILITY.md` has the background: how GeForce NOW works, what the 360 can do and the original plan.
 
 ## Third-party code
 
