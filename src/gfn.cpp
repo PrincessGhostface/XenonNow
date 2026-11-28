@@ -248,6 +248,37 @@ std::string Base64UrlDecode(const std::string& in) {
 	return out;
 }
 
+// A JWT payload field as text ("sub"), or a number field as text too ("exp")
+std::string JwtField(const std::string& token, const char* field) {
+	size_t a = token.find('.');
+	size_t b = token.find('.', a + 1);
+	if (a == std::string::npos || b == std::string::npos)
+		return "";
+	Json* payload = JsonParse(Base64UrlDecode(token.substr(a + 1, b - a - 1)));
+	const Json* value = JsonGet(payload, field);
+	std::string text;
+	if (value && value->type == JSON_NUMBER) {
+		char number[32];
+		_snprintf(number, sizeof(number), "%.0f", value->number);
+		number[sizeof(number) - 1] = 0;
+		text = number;
+	} else {
+		text = JsonString(payload, field);
+	}
+	JsonFree(payload);
+	return text;
+}
+
+// For the log: which token the catalog gets and how long it has left by the console's clock. A console clock that
+// is far off makes a saved login look fresh when it isn't.
+void LogTokenState(const Tokens& t) {
+	const std::string& token = t.id.empty() ? t.access : t.id;
+	double exp = atof(JwtField(token, "exp").c_str());
+	double now = (double)UnixTime();
+	Log("Login: catalog uses the %s token, %.0f min left by the console clock (console time %.0f), saved login %.0f min",
+		t.id.empty() ? "access" : "id", exp ? (exp - now) / 60 : -1, now, ((double)t.expiresAt - now) / 60);
+}
+
 std::string JwtSubject(const std::string& token) {
 	size_t a = token.find('.');
 	size_t b = token.find('.', a + 1);
@@ -840,8 +871,27 @@ void GfnRun() {
 	static std::vector<Game> library, all;
 	bool allLoaded = false;
 	std::string error;
+	LogTokenState(tokens);
 	if (!CatalogFetch(jwt, vpcId, true, 2000, library, error))
 		Log("Catalog: the library didn't load: %s", error.c_str());
+	// An empty library while GeForce NOW itself shows games has been a stale login or a wrong region: renew the login,
+	// look the region up again and ask once more, then with the other token
+	if (library.empty() && !tokens.client.empty()) {
+		Log("Catalog: the library is empty, renewing the login and asking again");
+		if (RenewTokens(tokens)) {
+			LogTokenState(tokens);
+			jwt = tokens.id.empty() ? tokens.access : tokens.id;
+			vpcId = CatalogVpcId(jwt);
+			error.clear();
+			CatalogFetch(jwt, vpcId, true, 2000, library, error);
+		}
+		if (library.empty() && !tokens.id.empty() && !tokens.access.empty()) {
+			Log("Catalog: still empty, trying the access token");
+			error.clear();
+			if (CatalogFetch(tokens.access, vpcId, true, 2000, library, error) && !library.empty())
+				jwt = tokens.access;
+		}
+	}
 	// All games too, so the All games tab and Home's popular row are there straight away
 	UiSetStatus("Loading all games");
 	error.clear();

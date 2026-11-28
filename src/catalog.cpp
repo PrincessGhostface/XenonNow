@@ -216,16 +216,26 @@ bool LaterPlayed(const Game& a, const Game& b) {
 }  // namespace
 
 std::string CatalogVpcId(const std::string& jwt) {
+	// A few tries: on a jittery connection (satellite) one request can time out, and the wrong VPC id gives a wrong
+	// or empty library
 	HttpResponse response;
 	std::string error;
-	if (HttpRequest("GET", SERVER_INFO, Headers(jwt, false), "", nullptr, response, error) && response.status == 200) {
-		Json* reply = JsonParse(response.body);
-		std::string id = JsonString(JsonGet(reply, "requestStatus"), "serverId");
-		JsonFree(reply);
-		if (!id.empty())
-			return id;
+	for (int attempt = 1; attempt <= 3; attempt++) {
+		error.clear();
+		if (HttpRequest("GET", SERVER_INFO, Headers(jwt, false), "", nullptr, response, error) && response.status == 200) {
+			Json* reply = JsonParse(response.body);
+			std::string id = JsonString(JsonGet(reply, "requestStatus"), "serverId");
+			JsonFree(reply);
+			if (!id.empty()) {
+				Log("Catalog: VPC id %s", id.c_str());
+				return id;
+			}
+		}
+		Log("Catalog: serverInfo try %d failed (HTTP %d %s)", attempt, response.status, error.c_str());
+		if (attempt < 3)
+			Sleep(1000 * attempt);
 	}
-	Log("Catalog: no VPC id from serverInfo (HTTP %d %s), using GFN-PC", response.status, error.c_str());
+	Log("Catalog: no VPC id from serverInfo, using GFN-PC");
 	return "GFN-PC";
 }
 
@@ -276,6 +286,8 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 			break;
 		}
 		const Json* items = JsonGet(apps, "items");
+		if (ownedOnly && cursor.empty() && !(items && items->child))
+			Log("Catalog: empty library reply: %.300s", response.body.c_str());
 		for (const Json* item = items ? items->child : nullptr; item && games.size() < maxGames; item = item->next)
 			TakeItem(item, games);
 		const Json* page = JsonGet(apps, "pageInfo");
