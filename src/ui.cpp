@@ -6,6 +6,7 @@
 #include "draw.h"
 #include "images.h"
 #include "qr.h"
+#include "update.h"
 #include <xgraphics.h>
 #include <d3dx9.h>
 #include <math.h>
@@ -64,11 +65,12 @@ bool allLoaded;
 enum Tab { TAB_HOME, TAB_LIBRARY, TAB_ALL, TAB_SETTINGS, TABS };
 const char* const TAB_NAMES[TABS] = { "Home", "Library", "All games", "Settings" };
 enum Focus { FOCUS_TABS, FOCUS_CONTENT, FOCUS_SEARCH, FOCUS_KEYBOARD, FOCUS_DETAIL, FOCUS_QUIT, FOCUS_CATEGORIES,
-	FOCUS_ROWS };
+	FOCUS_ROWS, FOCUS_UPDATE };
 int tab = TAB_LIBRARY;
 Focus focus = FOCUS_CONTENT;
 Focus quitFrom;                     // where the quit question came from
 int quitRow;                        // 0 stay, 1 quit
+int updateRow;                      // the update question: 0 not now, 1 update
 Game detailGame;                    // the game whose page is open
 bool detailExpanded;                // its whole description is showing
 
@@ -94,19 +96,19 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SIGN_OUT };
+	ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK };
 const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
 	ROW_RECORD, ROW_BENCHMARK,
 #endif
-	ROW_SIGN_OUT };
+	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_SIGN_OUT };
 const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
 const char* const CATEGORIES[3] = { "Stream", "Decoder", "Account" };
 int settingsCategory, settingsRow;
 Settings settings;
 
 int CategoryOf(SettingsRowId row) {
-	return row <= ROW_BITRATE ? 0 : row == ROW_SIGN_OUT ? 2 : 1;
+	return row <= ROW_BITRATE ? 0 : row >= ROW_SIGN_OUT ? 2 : 1;
 }
 
 bool DeveloperRow(SettingsRowId row) {
@@ -128,7 +130,7 @@ struct Anim {
 	void Jump(float v) { value = v; set = true; }
 };
 Anim sharpFade, tabX, tabW, gridScroll, ringX, ringY, ringAlpha, homeScroll[HOME_ROWS], homeY, contentFade, detailFade, detailScroll,
-	quitFade, keyboardSlide, categoryY, keyX, keyY;
+	quitFade, updateFade, keyboardSlide, categoryY, keyX, keyY;
 
 // Held buttons repeat after REPEAT_DELAY_MS, every REPEAT_MS. The triggers page through the game list.
 const DWORD REPEAT_DELAY_MS = 400, REPEAT_MS = 70;
@@ -271,6 +273,15 @@ void TopBar() {
 	tabX.To(activeX, 20);
 	tabW.To(activeW, 20);
 	Rect(tabX.value, 92, tabW.value, 4, ACCENT, 2);
+	// A newer release on GitHub: a pill on the right, how to get it in Settings
+	std::string update = settings.checkUpdates ? UpdateAvailable() : std::string();
+	if (!update.empty()) {
+		std::string label = "Update available: v" + update;
+		float w = TextWidth(LABEL_BOLD, label.c_str()) + 76, x = 1824 - w;
+		Shape(Box(x, 44, w, 56, ACCENT_BG, 28).Outline(2, Alpha(ACCENT, 0.5f)));
+		Rect(x + 26, 66, 12, 12, ACCENT, 6);
+		TextMiddle(x + 50, 72, w - 74, LABEL_BOLD, label.c_str(), ACCENT);
+	}
 }
 
 // Two colors for a game without a picture yet, the same for the same title
@@ -355,7 +366,7 @@ std::vector<std::string> WrapLines(Font font, const std::string& text, float wid
 
 // A question in the middle of the screen with two buttons; selected is 0 (the safe one) or 1
 void Dialog(const char* title, const char* body, const char* stay, const char* leave, int selected, float fade,
-	bool warning) {
+	bool warning, bool positive = false) {
 	SetOpacity(fade);
 	Rect(0, 0, 1920, 1080, 0xA6000000);
 	const float w = 720, h = 330, x = 600, y = 375 + (1 - fade) * 30;
@@ -372,8 +383,9 @@ void Dialog(const char* title, const char* body, const char* stay, const char* l
 	float by = y + h - 104;
 	Shape(Box(x + 124, by, 260, 60, SURFACE2, 10).Outline(selected == 0 ? 3.0f : 0.0f, ACCENT));
 	TextMiddle(x + 124, by + 30, 260, LABEL_BOLD, stay, TEXT);
-	Shape(Box(x + 400, by, 260, 60, DANGER_BG, 10).Outline(selected == 1 ? 3.0f : 0.0f, DANGER));
-	TextMiddle(x + 400, by + 30, 260, LABEL_BOLD, leave, DANGER);
+	Shape(Box(x + 400, by, 260, 60, positive ? ACCENT_BG : DANGER_BG, 10).Outline(selected == 1 ? 3.0f : 0.0f,
+		positive ? ACCENT : DANGER));
+	TextMiddle(x + 400, by + 30, 260, LABEL_BOLD, leave, positive ? ACCENT : DANGER);
 	SetOpacity(1);
 }
 
@@ -772,7 +784,7 @@ void DrawDetail() {
 
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
-		"Record next game", "Decoder benchmark", "Sign out" };
+		"Record next game", "Decoder benchmark", "Sign out", "Update XenonNow", "Check for updates" };
 	return names[row];
 }
 
@@ -787,6 +799,16 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_RECORD: return settings.record ? "On" : "Off";
 	case ROW_BENCHMARK: return "Run";
 	case ROW_SIGN_OUT: return "Sign out";
+	case ROW_UPDATE_CHECK: return settings.checkUpdates ? "On" : "Off";
+	case ROW_UPDATE: {
+		if (!settings.checkUpdates)
+			return "Checks are off";
+		std::string version = UpdateAvailable();
+		if (!version.empty())
+			return "v" + version + " available";
+		UpdateState state = UpdateGetState();
+		return state == UPDATE_CURRENT ? "Up to date" : state == UPDATE_FAILED ? "Couldn't check" : "Checking";
+	}
 	}
 	text[sizeof(text) - 1] = 0;
 	return text;
@@ -815,6 +837,19 @@ const char* RowNote(SettingsRowId row) {
 	case ROW_RECORD: return "Saves the first 20 seconds of the next game's video for the decoder benchmark, then turns off.";
 	case ROW_BENCHMARK: return "Times the decoder on the recorded clip. Takes about a minute.";
 	case ROW_SIGN_OUT: return "Forget this console's GeForce NOW login. You'll sign in again with a code.";
+	case ROW_UPDATE_CHECK:
+		return "Looks for a new version on GitHub when XenonNow starts. Nothing installs unless you choose Update.";
+	case ROW_UPDATE:
+		if (!settings.checkUpdates)
+			return "Turn on Check for updates to look for new versions.";
+		if (UpdateInstallable())
+			return "Press A to download the new version from GitHub and restart. Your login and settings stay, and "
+				"this version is kept as default.xex.old.";
+		if (!UpdateAvailable().empty())
+			return "This release can't be installed from here: scan the code on the left to download it.";
+		if (UpdateGetState() == UPDATE_FAILED)
+			return "GitHub didn't answer. XenonNow checks again the next time it starts.";
+		return "You have the latest version, v" XENONNOW_VERSION ".";
 	}
 	return "";
 }
@@ -831,7 +866,7 @@ const char* CategoryNote(int category) {
 	static const char* const notes[3] = {
 		"Picture size, frame rate and how much bandwidth the stream may use.",
 		"How the Xbox 360 decodes the video: speed against picture quality.",
-		"Your GeForce NOW login on this console.",
+		"Your GeForce NOW login on this console, and updates.",
 	};
 	return notes[category];
 }
@@ -843,8 +878,12 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 		Shape(Box(x, y, w, 64, 0x00000000, 10).Outline(2, ACCENT));
 	Text(x + 24, y + 17, LABEL, RowName(row), row == ROW_SIGN_OUT ? DANGER : TEXT);
 	std::string value = RowValue(row);
-	if (row == ROW_DEBLOCKING || row == ROW_RECORD) {
-		Toggle(x + w - 88, y + 18, row == ROW_DEBLOCKING ? settings.deblocking : settings.record);
+	if (row == ROW_DEBLOCKING || row == ROW_RECORD || row == ROW_UPDATE_CHECK) {
+		Toggle(x + w - 88, y + 18, row == ROW_DEBLOCKING ? settings.deblocking : row == ROW_RECORD ? settings.record :
+			settings.checkUpdates);
+	} else if (row == ROW_UPDATE) {
+		bool ready = settings.checkUpdates && UpdateInstallable();
+		TextRight(x + w - 24, y + 17, ready ? LABEL_BOLD : LABEL, value.c_str(), ready ? ACCENT : MUTED);
 	} else if (row == ROW_BENCHMARK) {
 		Shape(Box(x + w - 124, y + 14, 100, 36, 0x00000000, 8).Outline(2, ACCENT));
 		TextMiddle(x + w - 124, y + 32, 100, LABEL_BOLD, "Run", ACCENT);
@@ -855,6 +894,8 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 		TextRight(x + w - 24, y + 17, LABEL_BOLD, text.c_str(), on ? ACCENT : MUTED);
 	}
 }
+
+void VersionInfo();
 
 void DrawSettings() {
 	bool inRows = focus == FOCUS_ROWS;
@@ -920,6 +961,22 @@ void DrawSettings() {
 		Text(px + 36, 386, TITLE, CATEGORIES[settingsCategory], TEXT);
 		TextWrapped(px + 36, 460, pw - 72, LABEL, CategoryNote(settingsCategory), MUTED, 32);
 	}
+	VersionInfo();
+}
+
+void QrTile(const char* url, float x, float y, float side);
+
+// Under the categories: this build's version, and where to get a newer one
+void VersionInfo() {
+	Text(98, 568, SMALL, "XenonNow v" XENONNOW_VERSION, DIM);
+	std::string update = settings.checkUpdates ? UpdateAvailable() : std::string();
+	if (update.empty())
+		return;
+	std::string title = "v" + update + " is out";
+	Text(98, 612, LABEL_BOLD, title.c_str(), ACCENT);
+	TextWrapped(98, 656, 300, SMALL, UpdateInstallable() ? "Install it from Account, or scan to download it yourself."
+		: "Scan to download it on your phone or PC, then copy it over this version.", MUTED, 28);
+	QrTile("https://" XENONNOW_RELEASES "/latest", 98, 752, 168);
 }
 
 // ---- The browsing screen ----
@@ -965,6 +1022,11 @@ void DrawBrowse() {
 		HintBar(hints, 2);
 		break;
 	}
+	case FOCUS_UPDATE: {
+		static const char* const hints[] = { "A", "Choose", "B", "Not now" };
+		HintBar(hints, 2);
+		break;
+	}
 	default: {
 		char position[32] = "";
 		if (tab == TAB_LIBRARY || tab == TAB_ALL) {
@@ -977,6 +1039,12 @@ void DrawBrowse() {
 		HintBar(hints, tab == TAB_HOME ? 3 : 5, position);
 		break;
 	}
+	}
+	updateFade.To(focus == FOCUS_UPDATE ? 1.0f : 0.0f, 16);
+	if (updateFade.value > 0.01f) {
+		std::string title = "Update to v" + UpdateAvailable() + "?";
+		Dialog(title.c_str(), "XenonNow downloads it from GitHub and restarts. Your login and settings stay.",
+			"Not now", "Update", updateRow, updateFade.value, false, true);
 	}
 	quitFade.To(focus == FOCUS_QUIT ? 1.0f : 0.0f, 16);
 	if (quitFade.value > 0.01f)
@@ -1469,6 +1537,18 @@ void SettingsInput(WORD pressed) {
 		FinishMenu(MENU_BENCHMARK);
 		return;
 	}
+	if (row == ROW_UPDATE_CHECK && (step || (pressed & XINPUT_GAMEPAD_A))) {
+		settings.checkUpdates = !settings.checkUpdates;
+		if (settings.checkUpdates)
+			UpdateCheckStart();
+	}
+	// Nothing installs without this question being answered
+	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_UPDATE && settings.checkUpdates && UpdateInstallable()) {
+		SaveSettings();
+		updateRow = 0;
+		focus = FOCUS_UPDATE;
+		return;
+	}
 	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_SIGN_OUT) {
 		focus = FOCUS_CATEGORIES;
 		FinishMenu(MENU_SIGN_OUT);
@@ -1591,6 +1671,20 @@ void HomeInput(WORD pressed) {
 }
 
 void BrowseInput(WORD pressed) {
+	if (focus == FOCUS_UPDATE) {
+		if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+			updateRow ^= 1;
+		if (pressed & XINPUT_GAMEPAD_A) {
+			focus = FOCUS_ROWS;
+			if (updateRow == 1) {
+				focus = FOCUS_CATEGORIES;
+				FinishMenu(MENU_UPDATE);
+			}
+		} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+			focus = FOCUS_ROWS;
+		}
+		return;
+	}
 	if (focus == FOCUS_QUIT) {
 		if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
 			quitRow ^= 1;

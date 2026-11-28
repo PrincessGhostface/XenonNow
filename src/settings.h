@@ -16,6 +16,7 @@ struct Settings {
 	int maxKbps;        // the most bandwidth the stream may use
 	int decodeThreads;  // FFmpeg decoder threads, 1-3: each one past the first adds a picture of delay but more speed
 	bool record;        // developer option: keep the first 20 s of the next game's video in game:\record.avc
+	bool checkUpdates;  // look for a newer release on GitHub at startup (updates still only install when chosen)
 };
 
 // The saved settings, or the defaults for anything missing

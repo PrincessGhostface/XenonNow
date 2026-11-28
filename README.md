@@ -36,6 +36,8 @@ in software, with hand-written VMX128 code for the hottest parts of the decoder.
 - **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven
   mouse cursor and an on-screen keyboard.
 - **Settings:** resolution, frame rate, max bitrate, deblocking and decoder threads.
+- **Optional updates:** XenonNow tells you when a new version is out, and Settings → Account → Update XenonNow
+  installs it and restarts. Nothing installs unless you choose it, and Check for updates turns the check off.
 
 ## Requirements
 
@@ -85,6 +87,10 @@ build.cmd
 The output is `build\XenonNow.xex`: copy it to the console as `XenonNow\default.xex`. `python -I tools\loglisten.py`
 shows the console's log on the PC, and `tools\xbdm.py` copies and launches builds over the network on consoles
 running xbdm.
+
+A release attaches the zip and the bare `XenonNow.xex`: in-app updates download the XEX, check it against the
+SHA-256 GitHub lists and swap it in as `default.xex`, keeping the old one as `default.xex.old`. Set
+`XENONNOW_VERSION` in `src/update.h` to the release tag first.
 
 Developer options are behind `GFN_DEVELOPER_OPTIONS` in `src/settings.h`. With it on, Settings gets Record next game
 and a decoder benchmark, and pressing both sticks saves a screenshot to `screenshots\` next to the XEX. Release

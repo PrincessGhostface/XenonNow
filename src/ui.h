@@ -28,6 +28,7 @@ enum MenuAction {
 	MENU_PLAY,        // appId and title are set
 	MENU_LOAD_ALL,    // the All games tab was opened before that list was fetched
 	MENU_SIGN_OUT,
+	MENU_UPDATE,      // the player confirmed installing the newer release (update.h)
 	MENU_BENCHMARK,   // run the decoder benchmark on game:\record.avc (developer option)
 	MENU_QUIT
 };

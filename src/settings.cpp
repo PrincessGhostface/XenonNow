@@ -42,6 +42,7 @@ Settings SettingsLoad() {
 		s.decodeThreads = atoi(flag.c_str());
 	s.maxKbps = 8000;
 	s.fps = 30;
+	s.checkUpdates = true;
 	std::string text;
 	if (!ReadFileString(PATH, text))
 		return s;
@@ -60,6 +61,9 @@ Settings SettingsLoad() {
 	value = Value(text, "record");
 	if (!value.empty())
 		s.record = value == "on";
+	value = Value(text, "update_check");
+	if (!value.empty())
+		s.checkUpdates = value != "off";
 	value = Value(text, "max_kbps");
 	int kbps = atoi(value.c_str());
 	for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
@@ -74,8 +78,8 @@ Settings SettingsLoad() {
 bool SettingsSave(const Settings& s) {
 	char text[256];
 	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\ndecode_threads=%d\r\n"
-		"record=%s\r\n", s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps, s.maxKbps,
-		s.decodeThreads, s.record ? "on" : "off");
+		"record=%s\r\nupdate_check=%s\r\n", s.hd ? "1280x720" : "960x544", s.deblocking ? "on" : "off", s.fps,
+		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.checkUpdates ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
 	if (!WriteFileString(PATH, text))
 		return false;

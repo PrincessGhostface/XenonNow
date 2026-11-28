@@ -61,7 +61,8 @@ namespace {
 CRITICAL_SECTION lock;
 
 bool Request(const char* method, const std::string& url, const std::vector<std::string>& headers,
-	const std::string& body, const char* contentType, HttpResponse& response, std::string& error) {
+	const std::string& body, const char* contentType, HttpResponse& response, std::string& error,
+	HttpProgress progress) {
 	std::string host, path;
 	int port;
 	if (!SplitUrl(url, host, port, path)) {
@@ -99,6 +100,8 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 		if (read <= 0)
 			break;
 		raw.append(buffer, read);
+		if (progress)
+			progress(raw.size());
 	}
 	TlsClose(connection);
 
@@ -108,9 +111,16 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 		return false;
 	}
 	response.status = atoi(raw.c_str() + raw.find(' ') + 1);
-	std::string head = raw.substr(0, headerEnd);
+	std::string head = raw.substr(0, headerEnd), original = head;
 	for (size_t i = 0; i < head.size(); i++)
 		head[i] = (char)tolower((unsigned char)head[i]);
+	response.location.clear();
+	size_t location = head.find("\r\nlocation:");
+	if (location != std::string::npos) {
+		size_t start = original.find_first_not_of(' ', location + 12), end = original.find("\r\n", location + 2);
+		if (start != std::string::npos && start < end)
+			response.location = original.substr(start, end == std::string::npos ? std::string::npos : end - start);
+	}
 	response.body = raw.substr(headerEnd + 4);
 	if (head.find("transfer-encoding: chunked") != std::string::npos)
 		response.body = Dechunk(response.body);
@@ -132,9 +142,10 @@ void HttpUnlock() {
 }
 
 bool HttpRequest(const char* method, const std::string& url, const std::vector<std::string>& headers,
-	const std::string& body, const char* contentType, HttpResponse& response, std::string& error) {
+	const std::string& body, const char* contentType, HttpResponse& response, std::string& error,
+	HttpProgress progress) {
 	EnterCriticalSection(&lock);
-	bool ok = Request(method, url, headers, body, contentType, response, error);
+	bool ok = Request(method, url, headers, body, contentType, response, error, progress);
 	LeaveCriticalSection(&lock);
 	return ok;
 }

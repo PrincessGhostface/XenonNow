@@ -1,6 +1,7 @@
 // GeForce NOW sign-in, CloudMatch session and NVST signalling. Protocol details follow OpenNOW-vita (MPL-2.0,
 // src/gfn/*.rs) and tools/gfnproto.py, which was tested against the live service first.
 #include "gfn.h"
+#include "update.h"
 #include "platform.h"
 #include "http.h"
 #include "json.h"
@@ -988,6 +989,9 @@ void GfnRun() {
 		return UiSetStatus("No network, check the cable and restart");
 	if (!TlsInit())
 		return UiSetStatus("TLS setup failed");
+	// Only while Check for updates is on; installing is the player's choice (Settings, Update XenonNow)
+	if (SettingsLoad().checkUpdates)
+		UpdateCheckStart();
 
 	Tokens tokens;
 	if (!EnsureSignedIn(tokens))
@@ -1050,6 +1054,23 @@ void GfnRun() {
 		UiSetStatus((summary + "   A: back to the games").c_str());
 		// The benchmark leaves decoder threads behind (see VideoBenchmark), so the game list comes back by restarting
 		g_relaunch = true;
+		return;
+	}
+	if (choice.action == MENU_UPDATE) {
+		// Either way the app restarts: into the new version, or back to the list on this one
+		g_relaunch = true;
+		std::string why;
+		if (UpdateInstall(why)) {
+			UiSetStatus("Updated, restarting XenonNow");
+			g_quitRequested = true;
+			return;
+		}
+		Log("Update failed: %s", why.c_str());
+		char message[320];
+		_snprintf(message, sizeof(message), "The update didn't install: %s.\nThis version still works. Press A for the "
+			"game list.", why.c_str());
+		message[sizeof(message) - 1] = 0;
+		UiSetStatus(message);
 		return;
 	}
 	if (choice.action == MENU_SIGN_OUT) {
