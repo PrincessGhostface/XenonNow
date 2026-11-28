@@ -9,6 +9,8 @@ console with sound and controller input.
   <img src="docs/images/game-page.png" alt="A game's page in XenonNow" width="49%">
 </p>
 
+**[Download v0.1](../../releases/latest) · [Discord](https://discord.gg/Rx4JhfBgjs) · [Report a bug](../../issues)**
+
 > Not affiliated with or endorsed by NVIDIA. You need your own GeForce NOW account. NVIDIA's terms of use don't
 > allow unofficial clients, so consider using a spare account.
 
@@ -41,6 +43,8 @@ in software, with hand-written VMX128 code for the hottest parts of the decoder.
 2. Copy the `XenonNow` folder to your console, for example to `Hdd:\Apps\XenonNow` or a USB drive.
 3. Launch `default.xex` from your dashboard or XeXMenu.
 4. Sign in with your phone, pick a game and play.
+
+Stuck? Ask in #install-help on the [Discord](https://discord.gg/Rx4JhfBgjs).
 
 ## Controls
 
