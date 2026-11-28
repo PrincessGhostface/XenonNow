@@ -759,7 +759,9 @@ const char* RowNote(SettingsRowId row) {
 	case ROW_FPS:
 		return settings.fps == 60 ? "Experimental: the console can't decode 60 frames a second fast enough yet."
 			: "Recommended for Xbox 360.";
-	case ROW_BITRATE: return "Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
+	case ROW_BITRATE:
+		return settings.maxKbps > 5000 ? "Above 5 Mbps the console may not decode fast enough, so the picture can stutter."
+			: "Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
 	case ROW_DEBLOCKING:
 		return settings.deblocking ? "Smooths the edges between blocks. Costs some decoding time."
 			: "Faster decoding, but a blockier picture.";
