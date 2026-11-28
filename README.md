@@ -95,6 +95,10 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 
 `docs/FEASIBILITY.md` has the background: how GeForce NOW works, what the 360 can do and the original plan.
 
+## License
+
+XenonNow's own code is under the [MIT License](LICENSE). The third-party code below keeps its own license.
+
 ## Third-party code
 
 - mbedTLS 2.28.10 (Apache-2.0), with `tools/mbedtls-2.28.10-c89.patch` for the SDK's C89 compiler
