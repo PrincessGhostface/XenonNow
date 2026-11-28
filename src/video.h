@@ -8,7 +8,7 @@
 // Uses the decoder settings: deblocking, decoder threads, VMX and recording
 bool VideoStart(std::string& error, const Settings& settings);
 void VideoStop();
-// Decodes game:\record.avc (made with the Record setting during a stream) in plain C and with VMX on one to three
+// Decodes game:\record.avc (made with the Record setting during a stream) in plain C and with VMX on one to six slice
 // threads, logs the speed and a checksum of the pictures; returns a one line summary
 std::string VideoBenchmark();
 

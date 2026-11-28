@@ -415,14 +415,16 @@ void InitializeOnce() {
 	opened = CreateEvent(NULL, FALSE, FALSE, NULL);
 }
 
-// Same decoder settings as a stream with deblocking on
+// Same decoder settings as a stream with deblocking on: slice threads, so a recording made with N decoder threads
+// (N slices per picture) splits each picture the way the stream did. A recording with one slice per picture gains
+// nothing from more threads.
 AVCodecContext* OpenBenchDecoder(int threads) {
 	AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
 	AVCodecContext* c = codec ? avcodec_alloc_context3(codec) : nullptr;
 	if (!c)
 		return nullptr;
 	c->thread_count = threads;
-	c->thread_type = threads > 1 ? FF_THREAD_FRAME | FF_THREAD_SLICE : 0;
+	c->thread_type = threads > 1 ? FF_THREAD_SLICE : 0;
 	c->flags2 |= CODEC_FLAG2_FAST;
 	gfn_pthread_next = 0;
 	if (avcodec_open2(c, codec, nullptr) < 0)
@@ -461,20 +463,14 @@ DWORD WINAPI RunBenchPass(LPVOID parameter) {
 		return 0;
 	std::vector<unsigned char> data;
 	size_t count = pass->units->size();
-	// The empty packets at the end drain the frame threads
-	for (size_t i = 0; i < count + (size_t)pass->threads; i++) {
+	for (size_t i = 0; i < count; i++) {
 		AVPacket packet;
 		av_init_packet(&packet);
-		if (i < count) {
-			const std::string& unit = (*pass->units)[i];
-			data.assign(unit.begin(), unit.end());
-			data.resize(unit.size() + FF_INPUT_BUFFER_PADDING_SIZE, 0);
-			packet.data = &data[0];
-			packet.size = (int)unit.size();
-		} else {
-			packet.data = nullptr;
-			packet.size = 0;
-		}
+		const std::string& unit = (*pass->units)[i];
+		data.assign(unit.begin(), unit.end());
+		data.resize(unit.size() + FF_INPUT_BUFFER_PADDING_SIZE, 0);
+		packet.data = &data[0];
+		packet.size = (int)unit.size();
 		int got = 0;
 		DWORD before = Ms();
 		int result = avcodec_decode_video2(c, f, &got, &packet);
@@ -510,7 +506,25 @@ std::string VideoBenchmark() {
 		units.push_back(file.substr(at + 4, length));
 		at += 4 + length;
 	}
-	Log("Bench: %u access units, %u KB", (unsigned)units.size(), (unsigned)(file.size() / 1024));
+	// Slices per picture: coded slice NAL units (types 1 and 5) after each Annex B start code
+	unsigned int slicesMin = 0, slicesMax = 0;
+	for (size_t u = 0; u < units.size(); u++) {
+		const std::string& unit = units[u];
+		unsigned int slices = 0;
+		for (size_t i = 0; i + 3 < unit.size(); i++)
+			if (!unit[i] && !unit[i + 1] && unit[i + 2] == 1) {
+				int type = unit[i + 3] & 0x1F;
+				if (type == 1 || type == 5)
+					slices++;
+				i += 2;
+			}
+		if (slices > slicesMax)
+			slicesMax = slices;
+		if (slices && (!slicesMin || slices < slicesMin))
+			slicesMin = slices;
+	}
+	Log("Bench: %u access units, %u KB, %u-%u slices per picture", (unsigned)units.size(),
+		(unsigned)(file.size() / 1024), slicesMin, slicesMax);
 	std::string().swap(file);
 	int failures = ff_h264qpel_vmx_selftest();
 	Log("Bench: VMX luma motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
@@ -520,9 +534,9 @@ std::string VideoBenchmark() {
 	Log("Bench: VMX deblocking self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	failures = ff_h264idct_vmx_selftest();
 	Log("Bench: VMX IDCT self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
-	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), then VMX on three threads (the third
-	// core and half the second), four (all of the second) and six (every hardware thread). The same checksum on one
-	// thread means the same pictures.
+	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), then VMX on three slice threads (the
+	// third core and half the second), four (all of the second) and six (every hardware thread). The same checksum
+	// means the same pictures. Record with 4 decoder threads (4 slices) to see what the threads gain.
 	int threads[5] = { 1, 1, 3, 4, 6 };
 	int vmx[5] = { 0, 1, 1, 1, 1 };
 	bool deblock[5] = { true, true, true, true, true };
