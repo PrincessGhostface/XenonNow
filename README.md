@@ -22,7 +22,7 @@ console with sound and controller input.
 
 It started when I saw Orbita and wanted to find out, for fun, how far the Xbox 360 can be pushed: could a 2005
 console run my whole modern library? Two weeks later it does. The 360's three PowerPC cores decode the H.264 stream
-in software, with hand-written VMX128 code for the hottest parts of the decoder.
+in software, with (half) hand-written VMX128 code for the hottest parts of the decoder.
 
 ## Features
 
