@@ -814,9 +814,9 @@ void LogMediaStats(Media* media, DWORD since) {
 	VideoStats v = VideoGetStats();
 	Log("Video: %u frames in, %u decoded (%u keyframes), dropped %u (%u before the first keyframe, %u queue full), "
 		"%u damaged, %u errors, decode %u ms avg %u max, shown %u, not shown %u, longest gap on screen %u ms, "
-		"%u without deblocking", v.accessUnits, v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue,
+		"%u without deblocking (%u keyframes asked to clean up)", v.accessUnits, v.decoded, v.keyframes, v.dropped, v.droppedWaiting, v.droppedQueue,
 		v.damaged, v.decodeErrors, v.decoded ? v.decodeMsTotal / v.decoded : 0, v.decodeMsMax, v.shown, v.notShown,
-		v.showGapMs, v.unfiltered);
+		v.showGapMs, v.unfiltered, v.deblockRefreshes);
 	Log("Delay: arrival to screen %u ms avg %u max, longest wait for a picture from the network %u ms, slowest decode %u ms, "
 		"deepest queue %u, slowest screen refresh %u ms, %u-%u slices per picture", v.latencyCount ? v.latencyMsTotal / v.latencyCount : 0,
 		v.latencyMsMax, v.arriveGapMs, v.windowDecodeMs, v.windowQueueMax, v.renderMs, v.slicesMin, v.slicesMax);

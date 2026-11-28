@@ -32,6 +32,7 @@ struct VideoStats {
 	unsigned int slicesMin, slicesMax;    // slices per picture
 	unsigned int renderMs;          // the renderer's slowest frame since the last VideoGetStats
 	unsigned int unfiltered;        // pictures decoded without deblocking because the decoder was behind (Auto)
+	unsigned int deblockRefreshes;  // keyframes asked for to clear what skipping deblocking left (Auto)
 	// The picture that ended the longest gap on screen since the last VideoGetStats: how long after the previous shown
 	// picture it arrived, how long it waited for the decoder, the decode, the copy out, and the wait for the renderer
 	unsigned int gapArriveMs, gapQueueMs, gapDecodeMs, gapStoreMs, gapShowMs;

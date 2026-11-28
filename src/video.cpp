@@ -42,12 +42,19 @@ const int BUFFERS = 5;
 const unsigned int MAX_BACKLOG = 1;
 // Deblocking on Auto: with this many pictures waiting behind the one being decoded, it's skipped (about a fifth of the
 // decoding time), and it comes back after this many pictures in a row with none waiting. The pictures in between are a
-// little blockier, and as they're references the next ones are too, until a keyframe.
+// little blockier, and as they're references the next ones are too: the small differences from what the server
+// encoded add up, into red or green smears where the picture holds still. So a keyframe is asked for when filtering
+// comes back, and every DEBLOCK_REFRESH_MS through a long skip, but never more often than DEBLOCK_REFRESH_GAP_MS: a
+// keyframe is big and slow to decode, and asking for many would put the decoder further behind.
 const size_t DEBLOCK_SKIP_BACKLOG = 2;
 const int DEBLOCK_CALM_PICTURES = 30;
+const DWORD DEBLOCK_REFRESH_MS = 5000;
+const DWORD DEBLOCK_REFRESH_GAP_MS = 3000;
 int deblockMode;
 bool deblockSkipping;
 int deblockCalm;
+DWORD deblockSkipSince, deblockRefreshAt;
+volatile bool refreshWanted;    // set by the decoder thread, cleared by the network thread when a keyframe arrives
 
 const int TRACKED_SLICES = 4;
 
@@ -194,6 +201,7 @@ void FinishAccessUnit() {
 			stats.keyframes++;
 			waitKeyframe = false;
 			needKeyframe = false;
+			refreshWanted = false;
 		}
 		if (auBroken) {
 			stats.damaged++;
@@ -302,8 +310,11 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 				break;
 			// FFmpeg passes skip_loop_filter on to its frame threads with each packet
 			if (deblockMode == DEBLOCK_AUTO) {
+				DWORD now = Ms();
+				bool refresh = false;
 				if (!deblockSkipping && waiting >= DEBLOCK_SKIP_BACKLOG) {
 					deblockSkipping = true;
+					deblockSkipSince = now;
 					context->skip_loop_filter = AVDISCARD_ALL;
 				} else if (deblockSkipping) {
 					deblockCalm = waiting ? 0 : deblockCalm + 1;
@@ -311,7 +322,18 @@ DWORD WINAPI DecodeThread(LPVOID codec) {
 						deblockSkipping = false;
 						deblockCalm = 0;
 						context->skip_loop_filter = AVDISCARD_DEFAULT;
+						refresh = true;
+					} else if (now - deblockSkipSince >= DEBLOCK_REFRESH_MS &&
+							now - deblockRefreshAt >= DEBLOCK_REFRESH_MS) {
+						refresh = true;
 					}
+				}
+				if (refresh && now - deblockRefreshAt >= DEBLOCK_REFRESH_GAP_MS) {
+					deblockRefreshAt = now;
+					refreshWanted = true;
+					EnterCriticalSection(&lock);
+					stats.deblockRefreshes++;
+					LeaveCriticalSection(&lock);
 				}
 			}
 			AVPacket packet;
@@ -564,6 +586,8 @@ bool VideoStart(std::string& error, const Settings& settings) {
 	context->flags2 |= CODEC_FLAG2_FAST;
 	deblockMode = settings.deblocking;
 	deblockSkipping = false;
+	deblockSkipSince = deblockRefreshAt = 0;
+	refreshWanted = false;
 	deblockCalm = 0;
 	if (deblockMode == DEBLOCK_OFF) {
 		context->skip_loop_filter = AVDISCARD_ALL;
@@ -650,7 +674,7 @@ void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint
 }
 
 bool VideoWaitingForKeyframe() {
-	return waitKeyframe || needKeyframe;
+	return waitKeyframe || needKeyframe || refreshWanted;
 }
 
 VideoStats VideoGetStats() {
