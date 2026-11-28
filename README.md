@@ -35,7 +35,8 @@ in software, with hand-written VMX128 code for the hottest parts of the decoder.
   game.
 - **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven
   mouse cursor and an on-screen keyboard.
-- **Settings:** resolution, frame rate, max bitrate, deblocking and decoder threads.
+- **Settings:** resolution, frame rate, max bitrate, deblocking (Auto skips it while the console falls behind),
+  decoder threads and detailed logging for bug reports.
 - **Optional updates:** XenonNow tells you when a new version is out, and Settings → Account → Update XenonNow
   installs it and restarts. Nothing installs unless you choose it, and Check for updates turns the check off.
 
@@ -54,6 +55,10 @@ in software, with hand-written VMX128 code for the hottest parts of the decoder.
 
 Stuck? Ask in #install-help on the [Discord](https://discord.gg/Rx4JhfBgjs).
 
+Reporting a bug? Turn on Settings → Account → Detailed logging, play until the problem happens, then post
+`XenonNow.log` and `XenonNow.previous.log` from the XenonNow folder in #bug-reports. XenonNow restarts after every
+game, so the previous log usually has the problem.
+
 ## Controls
 
 | Where | Button | Does |
@@ -68,10 +73,10 @@ Stuck? Ask in #install-help on the [Discord](https://discord.gg/Rx4JhfBgjs).
 
 ## Known limits
 
-- 960 x 544 at 30 fps plays best. 1280 x 720 and busy scenes can stutter, because the console decodes every frame
-  on its CPU.
+- The console decodes every frame on its CPU. 1280 x 720 plays well with Decoder threads at 3 and a max bitrate
+  around 8 Mbps; higher bitrates look better but busy scenes can stutter. 960 x 544 is the smoothest.
 - 60 fps is experimental: the console can't decode that fast yet.
-- Above 5 Mbps the decoder may fall behind. The server can also lower the bitrate when the connection struggles.
+- The server can lower the bitrate when the connection struggles.
 
 ## Building
 
@@ -103,7 +108,8 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 - **WebRTC from scratch:** ICE, DTLS-SRTP (mbedTLS) and SCTP data channels, written for the console. It has no
   browser engine to borrow.
 - **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
-  split over decoder threads on the 360's hardware threads. Its CABAC decoder keeps its state in registers, because
+  split over decoder threads on the 360's hardware threads: GeForce NOW encodes one slice per thread, and each
+  thread decodes its own slice of every picture. Its CABAC decoder keeps its state in registers, because
   storing a value and loading it straight back stalls the 360's CPU for dozens of cycles.
 - **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the inverse transform
   (IDCT), the deblocking filter and memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no
