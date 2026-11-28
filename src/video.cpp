@@ -26,12 +26,13 @@ extern "C" volatile long gfn_pthread_next;
 
 namespace {
 
-// FFmpeg's slice threads, on hardware threads 4 and 5 (the third core) and 3 (see tools/xbmc360-pthreads-affinity.patch).
+// FFmpeg's slice threads, on hardware threads 4 and 5 (the third core) and 3, then 2, 1 and 0 where they share with the
+// app's own threads (see tools/xbmc360-pthreads-affinity.patch).
 // GeForce NOW encodes as many slices per picture as there are decoder threads (gfn.cpp asks for them), so the threads
 // share every picture: it's done sooner and handed out at once, with no frames of delay. The Decoder threads setting at
 // 1 decodes on a single thread, on the third core.
-const int DECODE_THREADS = 2;
-const int MAX_DECODE_THREADS = 3;
+const int DECODE_THREADS = 4;
+const int MAX_DECODE_THREADS = 6;
 int decodeThreads;
 // About a quarter second at 30 fps: a slow keyframe must not push the next pictures out
 const size_t MAX_QUEUE = 8;
@@ -497,13 +498,13 @@ std::string VideoBenchmark() {
 	Log("Bench: VMX deblocking self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	failures = ff_h264idct_vmx_selftest();
 	Log("Bench: VMX IDCT self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
-	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), VMX without deblocking to show what
-	// the filter costs, then VMX on two threads the way a stream runs them and on three. The same checksum means the same
-	// pictures.
-	int threads[5] = { 1, 1, 1, 2, 3 };
+	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), then VMX on three threads (the third
+	// core and half the second), four (all of the second) and six (every hardware thread). The same checksum on one
+	// thread means the same pictures.
+	int threads[5] = { 1, 1, 3, 4, 6 };
 	int vmx[5] = { 0, 1, 1, 1, 1 };
-	bool deblock[5] = { true, true, false, true, true };
-	static const char* const names[5] = { "C", "VMX", "no deblock", "2 threads", "3 threads" };
+	bool deblock[5] = { true, true, true, true, true };
+	static const char* const names[5] = { "C", "VMX", "3 threads", "4 threads", "6 threads" };
 	std::string summary = "ms per picture:";
 	int saved = ff_gfn_use_vmx;
 	for (int i = 0; i < 5; i++) {

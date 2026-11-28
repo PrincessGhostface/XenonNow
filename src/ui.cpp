@@ -817,10 +817,14 @@ std::string RowValue(SettingsRowId row) {
 }
 
 const char* RowNote(SettingsRowId row) {
-	static const char* const threadNotes[3] = {
-		"One core decodes each picture: too slow for most games.",
-		"Recommended for 960 \xC3\x97 544: two cores share each picture.",
-		"Recommended for 1280 \xC3\x97 720: three cores share each picture.",
+	static const char* const threadNotes[6] = {
+		"One thread decodes each picture: too slow for most games.",
+		"Two threads share each picture, on the third core.",
+		"Three threads share each picture, on the third core and half the second.",
+		"Recommended: four threads share each picture, on the second and third cores. The first is left to drawing "
+			"and sound.",
+		"A fifth thread shares the first core with sound. Usually no faster than 4.",
+		"All six hardware threads. Usually slower than 4: the first core also draws the screen.",
 	};
 	switch (row) {
 	case ROW_RESOLUTION:
@@ -864,7 +868,7 @@ const char* RowTip(SettingsRowId row) {
 	if (row == ROW_RESOLUTION)
 		return "Tip: 960 \xC3\x97 544 plays smoothest on Xbox 360";
 	if (row == ROW_THREADS)
-		return "Tip: 3 threads help at 1280 \xC3\x97 720";
+		return "Tip: 4 threads decode fastest";
 	return nullptr;
 }
 
@@ -1541,7 +1545,7 @@ void SettingsInput(WORD pressed) {
 			settings.deblocking = order[(at + step + 3) % 3];
 			break;
 		}
-		case ROW_THREADS: settings.decodeThreads = (settings.decodeThreads - 1 + step + 3) % 3 + 1; break;
+		case ROW_THREADS: settings.decodeThreads = (settings.decodeThreads - 1 + step + 6) % 6 + 1; break;
 		case ROW_RECORD: settings.record = !settings.record; break;
 		default: break;
 		}

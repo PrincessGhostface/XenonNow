@@ -37,8 +37,8 @@ Settings SettingsLoad() {
 	s.hd = ReadFileString("game:\\hd.txt", flag);
 	s.deblocking = ReadFileString("game:\\fastdecode.txt", flag) ? DEBLOCK_OFF : DEBLOCK_AUTO;
 	s.record = ReadFileString("game:\\record.txt", flag);
-	s.decodeThreads = 2;
-	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 && atoi(flag.c_str()) <= 3)
+	s.decodeThreads = 4;    // the second and third cores: fastest, and leaves the first to drawing and sound
+	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 && atoi(flag.c_str()) <= 6)
 		s.decodeThreads = atoi(flag.c_str());
 	s.maxKbps = 8000;
 	s.fps = 30;
@@ -60,7 +60,7 @@ Settings SettingsLoad() {
 	if (value == "60")
 		s.fps = 60;
 	value = Value(text, "decode_threads");
-	if (value == "1" || value == "2" || value == "3")
+	if (value.size() == 1 && value[0] >= '1' && value[0] <= '6')
 		s.decodeThreads = atoi(value.c_str());
 	value = Value(text, "record");
 	if (!value.empty())

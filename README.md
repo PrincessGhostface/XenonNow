@@ -73,8 +73,8 @@ game, so the previous log usually has the problem.
 
 ## Known limits
 
-- The console decodes every frame on its CPU. 1280 x 720 plays well with Decoder threads at 3 and a max bitrate
-  around 8 Mbps; higher bitrates look better but busy scenes can stutter. 960 x 544 is the smoothest.
+- The console decodes every frame on its CPU. 1280 x 720 plays well with Decoder threads at 4 (the default) and a
+  max bitrate up to about 15 Mbps; the busiest scenes can still stutter. 960 x 544 is the smoothest.
 - 60 fps is experimental: the console can't decode that fast yet.
 - The server can lower the bitrate when the connection struggles.
 
@@ -109,7 +109,8 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
   browser engine to borrow.
 - **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
   split over decoder threads on the 360's hardware threads: GeForce NOW encodes one slice per thread, and each
-  thread decodes its own slice of every picture. Its CABAC decoder keeps its state in registers, because
+  thread decodes its own slice of every picture. Four threads fill the second and third cores and leave the first
+  to drawing and sound; a fifth and sixth can share it, but then the slowest slice holds up every picture. Its CABAC decoder keeps its state in registers, because
   storing a value and loading it straight back stalls the 360's CPU for dozens of cycles.
 - **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the inverse transform
   (IDCT), the deblocking filter and memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no
