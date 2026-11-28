@@ -9,7 +9,6 @@
 namespace {
 
 const char* GRAPHQL = "https://games.geforce.com/graphql";
-const char* SERVER_INFO = "https://prod.cloudmatchbeta.nvidiagrid.net/v2/serverInfo";
 const char* CLIENT_ID = "ec7e38d4-03af-4b58-b131-cfb0495903ab";
 const char* CLIENT_VERSION = "2.0.89.154";
 const char* UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
@@ -215,14 +214,15 @@ bool LaterPlayed(const Game& a, const Game& b) {
 
 }  // namespace
 
-std::string CatalogVpcId(const std::string& jwt) {
+std::string CatalogVpcId(const std::string& jwt, const std::string& base) {
 	// A few tries: on a jittery connection (satellite) one request can time out, and the wrong VPC id gives a wrong
-	// or empty library
+	// or empty library. A partner account asking NVIDIA's servers gets an NVIDIA region (NP-MIA-04 for ABYA in
+	// Brazil instead of NPA-ABY-...): its library comes back empty and its games are refused.
 	HttpResponse response;
 	std::string error;
 	for (int attempt = 1; attempt <= 3; attempt++) {
 		error.clear();
-		if (HttpRequest("GET", SERVER_INFO, Headers(jwt, false), "", nullptr, response, error) && response.status == 200) {
+		if (HttpRequest("GET", base + "/v2/serverInfo", Headers(jwt, false), "", nullptr, response, error) && response.status == 200) {
 			Json* reply = JsonParse(response.body);
 			std::string id = JsonString(JsonGet(reply, "requestStatus"), "serverId");
 			JsonFree(reply);

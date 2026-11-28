@@ -449,7 +449,7 @@ bool RenewTokens(Tokens& t) {
 bool EnsureSignedIn(Tokens& t) {
 	if (LoadTokens(t)) {
 		if (t.expiresAt > UnixTime() + 600) {
-			Log("Using the saved login");
+			Log("Using the saved login (%s)", t.provider.empty() ? "NVIDIA" : t.provider.c_str());
 			return true;
 		}
 		if (!t.client.empty() && RenewTokens(t))
@@ -1043,7 +1043,7 @@ void GfnRun() {
 	// The game list
 	std::string jwt = tokens.id.empty() ? tokens.access : tokens.id;
 	UiSetStatus("Loading your games");
-	std::string vpcId = CatalogVpcId(jwt);
+	std::string vpcId = CatalogVpcId(jwt, SessionBase(tokens));
 	static std::vector<Game> library, all;
 	bool allLoaded = false;
 	std::string error;
@@ -1057,7 +1057,7 @@ void GfnRun() {
 		if (RenewTokens(tokens)) {
 			LogTokenState(tokens);
 			jwt = tokens.id.empty() ? tokens.access : tokens.id;
-			vpcId = CatalogVpcId(jwt);
+			vpcId = CatalogVpcId(jwt, SessionBase(tokens));
 			error.clear();
 			CatalogFetch(jwt, vpcId, true, 2000, library, error);
 		}

@@ -17,8 +17,9 @@ struct Game {
 // The picture as a JPEG this many pixels wide: NVIDIA's image server scales and converts it
 std::string CatalogImageUrl(const std::string& art, int width);
 
-// The account's "VPC id" the catalog needs, from CloudMatch's serverInfo. jwt is the token sent as "GFNJWT <jwt>".
-std::string CatalogVpcId(const std::string& jwt);
+// The account's "VPC id" the catalog needs, from serverInfo on the provider's servers (base, no trailing slash: NVIDIA's
+// CloudMatch, or a partner's like ABYA's, whose ids differ). jwt is the token sent as "GFNJWT <jwt>".
+std::string CatalogVpcId(const std::string& jwt, const std::string& base);
 
 // Up to maxGames titles: the account's library (ownedOnly, most recently played first) or the whole catalog by
 // relevance. Returns false with error set when nothing could be fetched.
