@@ -306,6 +306,7 @@ extern "C" int ff_gfn_use_vmx;
 extern "C" int ff_h264qpel_vmx_selftest(void);
 extern "C" int ff_h264chroma_vmx_selftest(void);
 extern "C" int ff_h264deblock_vmx_selftest(void);
+extern "C" int ff_h264idct_vmx_selftest(void);
 
 namespace {
 
@@ -442,6 +443,8 @@ std::string VideoBenchmark() {
 	Log("Bench: VMX chroma motion compensation self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	failures = ff_h264deblock_vmx_selftest();
 	Log("Bench: VMX deblocking self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
+	failures = ff_h264idct_vmx_selftest();
+	Log("Bench: VMX IDCT self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), VMX without deblocking to show what
 	// the filter costs, then VMX on two threads the way a stream runs them and on three. The same checksum means the same
 	// pictures.

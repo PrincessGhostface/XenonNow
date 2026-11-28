@@ -104,9 +104,9 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
   browser engine to borrow.
 - **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
   split over decoder threads on the 360's hardware threads.
-- **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the deblocking filter and
-  memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no integer multiply, so the filters use
-  shifts and adds.
+- **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the inverse transform
+  (IDCT), the deblocking filter and memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no
+  integer multiply, so the filters use shifts and adds.
 - **UI:** a 1920 x 1080 layout drawn on the GPU in Inter and Sora, scaled to 720p when the console outputs that.
 
 `docs/FEASIBILITY.md` has the background: how GeForce NOW works, what the 360 can do and the original plan.

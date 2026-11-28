@@ -17,6 +17,7 @@
 #include "libavcodec/h264dsp.h"
 
 extern int ff_gfn_use_vmx;    /* vmx/h264qpel_vmx.c */
+void ff_h264idct_init_vmx(H264DSPContext *c, const int chroma_format_idc);
 
 typedef __vector4 vec;
 
@@ -326,6 +327,7 @@ void ff_h264dsp_init_vmx(H264DSPContext *c, const int bit_depth, const int chrom
 {
     if (bit_depth != 8 || !ff_gfn_use_vmx)
         return;
+    ff_h264idct_init_vmx(c, chroma_format_idc);    /* vmx/h264idct_vmx.c */
     c->h264_v_loop_filter_luma = v_luma_normal;
     c->h264_h_loop_filter_luma = h_luma_normal;
     c->h264_v_loop_filter_luma_intra = v_luma_intra;
