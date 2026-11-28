@@ -55,7 +55,26 @@ const char* DEVICE_ID_PATH = "game:\\device_id.txt";
 struct Tokens {
 	std::string access, id, client;
 	uint64_t expiresAt;
+	std::string provider, streamingUrl;    // the GeForce NOW partner signed in with ("NVIDIA", "ABY"...) and its servers
 };
+
+// NVIDIA and the GeForce NOW Alliance partners (ABYA in Brazil, Digevo in Latin America...), each with its own accounts.
+// The list is public: pcs.geforcenow.com/v1/serviceUrls, the one the official clients read.
+struct Provider {
+	std::string code, name, idp, url;
+	int priority;
+};
+const char* SERVICE_URLS = "https://pcs.geforcenow.com/v1/serviceUrls";
+
+// Game sessions go to the partner's servers when signed in with one; NVIDIA accounts use the global endpoint
+std::string SessionBase(const Tokens& t) {
+	if (t.provider.empty() || t.provider == "NVIDIA" || t.streamingUrl.empty())
+		return CLOUDMATCH;
+	std::string url = t.streamingUrl;
+	while (!url.empty() && url[url.size() - 1] == '/')
+		url.erase(url.size() - 1);
+	return url;
+}
 
 std::string Hex(const unsigned char* data, size_t length) {
 	static const char digits[] = "0123456789abcdef";
@@ -113,7 +132,8 @@ bool SaveTokens(const Tokens& t) {
 	_snprintf(expires, sizeof(expires), "%llu", (unsigned long long)t.expiresAt);
 	expires[sizeof(expires) - 1] = 0;
 	std::string json = "{\"access_token\":" + JsonQuote(t.access) + ",\"id_token\":" + JsonQuote(t.id) +
-		",\"client_token\":" + JsonQuote(t.client) + ",\"expires_at\":" + expires + "}";
+		",\"client_token\":" + JsonQuote(t.client) + ",\"expires_at\":" + expires + ",\"provider\":" +
+		JsonQuote(t.provider) + ",\"streaming_url\":" + JsonQuote(t.streamingUrl) + "}";
 	return WriteFileString(TOKENS_PATH, json);
 }
 
@@ -126,6 +146,8 @@ bool LoadTokens(Tokens& t) {
 	t.id = JsonString(json, "id_token");
 	t.client = JsonString(json, "client_token");
 	t.expiresAt = (uint64_t)JsonNumber(json, "expires_at");
+	t.provider = JsonString(json, "provider");
+	t.streamingUrl = JsonString(json, "streaming_url");
 	JsonFree(json);
 	return !t.access.empty();
 }
@@ -137,6 +159,89 @@ void TakeTokenReply(const Json* reply, Tokens& t) {
 	if (!(value = JsonString(reply, "client_token")).empty()) t.client = value;
 	double expiresIn = JsonNumber(reply, "expires_in", 3600);
 	t.expiresAt = UnixTime() + (uint64_t)expiresIn;
+}
+
+// A partner's own name hides where it serves ("au" is KDDI in Japan, not Australia): the names the open clients use
+std::string ProviderName(const std::string& code, const std::string& name) {
+	static const char* const names[][2] = {
+		{ "NVIDIA", "NVIDIA" }, { "ABY", "ABYA (Brazil)" }, { "DIG", "Digevo (Latin America)" },
+		{ "KDD", "au (KDDI, Japan)" }, { "PNT", "Cloud.GG (Australia)" }, { "TWM", "Taiwan Mobile (Taiwan)" },
+		{ "STR", "StarHub (Singapore)" }, { "GKR", "GFN Korea" }, { "RAN", "rain (South Africa)" },
+		{ "BPC", "bro.game" }, { "ZAI", "Zain (Middle East)" }, { "TKC", "GAME+ (Turkey)" },
+		{ "GCS", "GFN.AM (Armenia)" }, { "YES", "YES (Israel)" },
+	};
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
+		if (code == names[i][0])
+			return names[i][1];
+	return name.empty() ? code : name;
+}
+
+// Only https on port 443 to a named host, and an id that's safe in a form: the list comes from the network
+bool ValidProvider(const Provider& p) {
+	if (p.code.empty() || p.idp.empty() || p.url.compare(0, 8, "https://") != 0)
+		return false;
+	std::string host = p.url.substr(8);
+	host = host.substr(0, host.find_first_of("/?#"));
+	size_t colon = host.find(':');
+	if (host.empty() || host.find('.') == std::string::npos || host.find('@') != std::string::npos ||
+		(colon != std::string::npos && host.substr(colon) != ":443"))
+		return false;
+	for (size_t i = 0; i < p.idp.size(); i++) {
+		char c = p.idp[i];
+		if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'))
+			return false;
+	}
+	return true;
+}
+
+// NVIDIA first, then the partners in NVIDIA's order. recommended is the one NVIDIA suggests for this country.
+std::vector<Provider> FetchProviders(int& recommended) {
+	std::vector<Provider> list;
+	Provider nvidia;
+	nvidia.code = "NVIDIA";
+	nvidia.name = "NVIDIA";
+	nvidia.idp = IDP_ID;
+	nvidia.url = std::string(CLOUDMATCH) + "/";
+	nvidia.priority = 0;
+	list.push_back(nvidia);
+	recommended = 0;
+	HttpResponse response;
+	std::string error;
+	if (!HttpRequest("GET", SERVICE_URLS, LoginHeaders(), "", nullptr, response, error) || response.status != 200) {
+		Log("Sign-in: no partner list (HTTP %d %s), NVIDIA only", response.status, error.c_str());
+		return list;
+	}
+	Json* reply = JsonParse(response.body);
+	const Json* info = JsonGet(reply, "gfnServiceInfo");
+	const Json* endpoints = JsonGet(info, "gfnServiceEndpoints");
+	for (const Json* e = endpoints ? endpoints->child : nullptr; e; e = e->next) {
+		Provider p;
+		p.code = JsonString(e, "loginProviderCode");
+		p.idp = JsonString(e, "idpId");
+		p.url = JsonString(e, "streamingServiceUrl");
+		p.name = ProviderName(p.code, JsonString(e, "loginProviderDisplayName"));
+		p.priority = (int)JsonNumber(e, "loginProviderPriority", 100);
+		if (p.code != "NVIDIA" && ValidProvider(p)) {
+			size_t at = list.size();
+			while (at > 1 && list[at - 1].priority > p.priority)
+				at--;
+			list.insert(list.begin() + at, p);
+		}
+	}
+	// NVIDIA's suggestion for this country: the first preferred provider (a code or a display name), else the default
+	std::string preferred;
+	const Json* prefs = JsonGet(info, "loginPreferredProviders");
+	if (prefs && prefs->child && prefs->child->type == JSON_STRING)
+		preferred = prefs->child->text;
+	if (preferred.empty())
+		preferred = JsonString(info, "defaultProvider");
+	for (size_t i = 0; i < list.size() && !preferred.empty(); i++)
+		if (list[i].code == preferred || list[i].name == preferred)
+			recommended = (int)i;
+	Log("Sign-in: %u logins, country %s suggests %s", (unsigned)list.size(), JsonString(info, "clientCountryCode").c_str(),
+		list[recommended].code.c_str());
+	JsonFree(reply);
+	return list;
 }
 
 bool DeviceLogin(Tokens& t) {
@@ -152,11 +257,25 @@ bool DeviceLogin(Tokens& t) {
 	headers.push_back("nv-device-model: STEAMDECK");
 	headers.push_back("nv-device-make: VALVE");
 	std::string deviceId = DeviceId();
-	const char* form[] = { "client_id", LOGIN_CLIENT_ID, "scope", SCOPE, "device_id", deviceId.c_str(),
-		"display_name", DISPLAY_NAME, "idp_id", IDP_ID };
+	UiSetStatus("Asking NVIDIA for a sign-in code");
+	int recommended = 0;
+	std::vector<Provider> providers = FetchProviders(recommended);
+	std::vector<std::string> names;
+	for (size_t i = 0; i < providers.size(); i++)
+		names.push_back(providers[i].name);
+	// NVIDIA stays selected: the player moves to a partner (left/right) when that's where their account is
+	UiSetProviders(names, 0, recommended);
 	HttpResponse response;
 	std::string error;
-	UiSetStatus("Asking NVIDIA for a sign-in code");
+	int choice = 0;
+restart:
+	choice = UiProviderChoice();
+	if (choice < 0 || choice >= (int)providers.size())
+		choice = 0;
+	Log("Sign-in with %s", providers[choice].code.c_str());
+	{
+	const char* form[] = { "client_id", LOGIN_CLIENT_ID, "scope", SCOPE, "device_id", deviceId.c_str(),
+		"display_name", DISPLAY_NAME, "idp_id", providers[choice].idp.c_str() };
 	if (!HttpRequest("POST", "https://login.nvidia.com/device/authorize", headers, Form(form, 10),
 		"application/x-www-form-urlencoded", response, error)) {
 		Log("Sign-in request failed: %s", error.c_str());
@@ -183,7 +302,12 @@ bool DeviceLogin(Tokens& t) {
 	if (interval < 1)
 		interval = 1;
 	while ((LONG)(deadline - Ms()) > 0 && !g_quitRequested) {
-		Sleep(interval * 1000);
+		// Waits in short steps so a different login (left/right on the sign-in screen) gets a new code straight away
+		bool switched = false;
+		for (DWORD waitUntil = Ms() + interval * 1000; (LONG)(waitUntil - Ms()) > 0 && !switched; Sleep(100))
+			switched = UiProviderChoice() != choice;
+		if (switched)
+			goto restart;
 		const char* poll[] = { "grant_type", "urn:ietf:params:oauth:grant-type:device_code",
 			"device_code", deviceCode.c_str(), "client_id", LOGIN_CLIENT_ID };
 		if (!HttpRequest("POST", "https://login.nvidia.com/token", LoginHeaders(), Form(poll, 6),
@@ -206,8 +330,11 @@ bool DeviceLogin(Tokens& t) {
 					JsonFree(ct);
 				}
 			}
+			t.provider = providers[choice].code;
+			t.streamingUrl = providers[choice].url;
 			SaveTokens(t);
-			Log("Signed in, login saved (renewable: %s)", t.client.empty() ? "no" : "yes");
+			UiSetProviders(std::vector<std::string>(), 0, 0);
+			Log("Signed in with %s, login saved (renewable: %s)", t.provider.c_str(), t.client.empty() ? "no" : "yes");
 			return true;
 		}
 		std::string err = JsonString(reply, "error");
@@ -221,6 +348,8 @@ bool DeviceLogin(Tokens& t) {
 		}
 	}
 	UiHideCode();
+	}
+	UiSetProviders(std::vector<std::string>(), 0, 0);
 	Log("The sign-in code expired");
 	return false;
 }
@@ -383,7 +512,7 @@ std::string StatusText(const Json* reply) {
 void EndSession(const Tokens& t, const std::string& sessionId, const std::string& clientId) {
 	HttpResponse response;
 	std::string error;
-	if (!HttpRequest("DELETE", std::string(CLOUDMATCH) + "/v2/session/" + sessionId, CloudMatchHeaders(t, clientId), "",
+	if (!HttpRequest("DELETE", SessionBase(t) + "/v2/session/" + sessionId, CloudMatchHeaders(t, clientId), "",
 		nullptr, response, error)) {
 		Log("Ending the session failed: %s", error.c_str());
 		return;
@@ -951,7 +1080,7 @@ void GfnRun() {
 	UiSetPlaying(choice.title.c_str());
 	HttpResponse response;
 	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
-	if (!HttpRequest("POST", std::string(CLOUDMATCH) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
+	if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
 		SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
 		Log("Session request failed: %s", error.c_str());
 		return UiSetStatus("The session request failed, see the log. Press A for the game list.");
@@ -984,7 +1113,7 @@ void GfnRun() {
 	InitializeCriticalSection(&sig.candidateLock);
 	std::string signalingHost;
 	for (int attempt = 0; attempt < 300 && !g_quitRequested; attempt++) {
-		if (!HttpRequest("GET", std::string(CLOUDMATCH) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
+		if (!HttpRequest("GET", SessionBase(tokens) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
 			nullptr, response, error)) {
 			Log("Poll failed: %s", error.c_str());
 			Sleep(3000);

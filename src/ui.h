@@ -15,6 +15,10 @@ void UiScreenshot();
 void UiSetStatus(const char* status);
 void UiShowCode(const char* url, const char* code);
 void UiHideCode();
+// The logins the sign-in screen offers (NVIDIA and the GeForce NOW partners), picked with left/right while the code
+// shows. An empty list hides the picker. UiProviderChoice is the one picked now.
+void UiSetProviders(const std::vector<std::string>& names, int selected, int recommended);
+int UiProviderChoice();
 // The game being started, for the in-game menu
 void UiSetPlaying(const char* title);
 

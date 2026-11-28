@@ -46,6 +46,8 @@ float dt = 1 / 60.0f;               // seconds since the last frame, for the ani
 CRITICAL_SECTION stateLock;
 char status[320] = "Starting";    // a second line after a newline shows below in smaller text
 char codeUrl[200];
+std::vector<std::string> providerNames;    // the sign-in screen's logins, under stateLock
+int providerChoice, providerRecommended;
 char code[32];
 char playingTitle[128];
 DWORD playingSince;
@@ -1006,7 +1008,8 @@ void QrTile(const char* url, float x, float y, float side) {
 				Rect(left + column * module - 0.5f, top + row * module - 0.5f, module + 1, module + 1, 0xFF0E0F10);
 }
 
-void DrawSignIn(const char* url, const char* userCode, const char* line) {
+void DrawSignIn(const char* url, const char* userCode, const char* line, const std::vector<std::string>& logins,
+	int choice, int recommended) {
 	Background(560, -420);
 	Shape(Box(1300, 700, 700, 700, Alpha(0xFF1F8A6A, 0.2f), 350).Soft(300));
 	Logo((1920 - LogoWidth(true)) / 2, 150, true);
@@ -1034,11 +1037,39 @@ void DrawSignIn(const char* url, const char* userCode, const char* line) {
 		TextMiddle(x, cy + 298, 66, CODE, ch, ACCENT);
 		x += 78;
 	}
-	Text(cx + 64, cy + 386, LABEL, "3   Sign in with your NVIDIA account", MUTED);
+	std::string account = logins.empty() || choice < 0 || choice >= (int)logins.size() ? "NVIDIA" : logins[choice];
+	if (account.find(" (") != std::string::npos)
+		account.erase(account.find(" ("));
+	std::string step = "3   Sign in with your " + account + " account";
+	Text(cx + 64, cy + 386, LABEL, Fit(LABEL, step, cx + cw - 64 - 320 - 40 - (cx + 64)).c_str(), MUTED);
+	// Which login the code is for: NVIDIA, or a GeForce NOW partner where one runs the service (ABYA in Brazil...)
+	if (logins.size() > 1) {
+		const float py = cy + 560 + 32, pw = 900, px = (1920 - pw) / 2;
+		Shape(Box(px, py, pw, 72, SURFACE, 36).Outline(2, LINE));
+		TextMiddle(px + 8, py + 36, 56, LABEL_BOLD, "\xE2\x80\xB9", MUTED);
+		TextMiddle(px + pw - 64, py + 36, 56, LABEL_BOLD, "\xE2\x80\xBA", MUTED);
+		// The login's name, then which of how many, or NVIDIA's suggestion for this country
+		char position[48];
+		if (choice == recommended && choice != 0)
+			strcpy(position, "suggested for your country");
+		else
+			_snprintf(position, sizeof(position), "login %d of %u", choice + 1, (unsigned)logins.size());
+		position[sizeof(position) - 1] = 0;
+		std::string name = Fit(LABEL_BOLD, logins[choice], pw - 200 - TextWidth(SMALL, position));
+		float nameW = TextWidth(LABEL_BOLD, name.c_str()), gap = 20, posW = TextWidth(SMALL, position);
+		float left = px + (pw - nameW - gap - posW) / 2;
+		TextMiddle(left, py + 36, nameW, LABEL_BOLD, name.c_str(), TEXT);
+		TextMiddle(left + nameW + gap, py + 38, posW, SMALL, position, choice == recommended && choice ? ACCENT : DIM);
+	}
 	Spinner(cx + 80, cy + 476, 14);
 	Text(cx + 112, cy + 465, BODY, line, MUTED);
-	static const char* const hints[] = { "BACK", "Quit" };
-	HintBar(hints, 1);
+	if (logins.size() > 1) {
+		static const char* const hints[] = { "LEFT/RIGHT", "Change login", "BACK", "Quit" };
+		HintBar(hints, 2);
+	} else {
+		static const char* const hints[] = { "BACK", "Quit" };
+		HintBar(hints, 1);
+	}
 }
 
 void DrawStatus(const char* status) {
@@ -1795,13 +1826,18 @@ void UiFrame() {
 				DrawBrowse();
 		} else {
 			char statusCopy[320], urlCopy[200], codeCopy[32];
+			std::vector<std::string> loginsCopy;
+			int choiceCopy, recommendedCopy;
 			EnterCriticalSection(&stateLock);
 			strcpy(statusCopy, status);
 			strcpy(urlCopy, codeUrl);
 			strcpy(codeCopy, code);
+			loginsCopy = providerNames;
+			choiceCopy = providerChoice;
+			recommendedCopy = providerRecommended;
 			LeaveCriticalSection(&stateLock);
 			if (codeCopy[0])
-				DrawSignIn(urlCopy, codeCopy, statusCopy);
+				DrawSignIn(urlCopy, codeCopy, statusCopy, loginsCopy, choiceCopy, recommendedCopy);
 			else
 				DrawStatus(statusCopy);
 		}
@@ -1847,6 +1883,21 @@ void UiShowCode(const char* url, const char* text) {
 	strncpy(code, text, sizeof(code) - 1);
 	code[sizeof(code) - 1] = 0;
 	LeaveCriticalSection(&stateLock);
+}
+
+void UiSetProviders(const std::vector<std::string>& names, int selected, int recommended) {
+	EnterCriticalSection(&stateLock);
+	providerNames = names;
+	providerChoice = selected;
+	providerRecommended = recommended;
+	LeaveCriticalSection(&stateLock);
+}
+
+int UiProviderChoice() {
+	EnterCriticalSection(&stateLock);
+	int choice = providerChoice;
+	LeaveCriticalSection(&stateLock);
+	return choice;
 }
 
 void UiHideCode() {
@@ -1909,6 +1960,14 @@ void UiInput(const XINPUT_GAMEPAD& pad) {
 		repeatedAt = now;
 	}
 	lastButtons = buttons;
+	// Left/right on the sign-in screen picks the login (NVIDIA or a partner); the worker then asks for a new code
+	if (!menuActive && (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) {
+		EnterCriticalSection(&stateLock);
+		int count = (int)providerNames.size();
+		if (code[0] && count > 1)
+			providerChoice = (providerChoice + ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : count - 1)) % count;
+		LeaveCriticalSection(&stateLock);
+	}
 	if (!menuActive || !pressed)
 		return;
 	BrowseInput(pressed);
