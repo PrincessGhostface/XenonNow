@@ -1,0 +1,19 @@
+diff --git a/libraries/ffmpeg/libavcodec/h264.c b/libraries/ffmpeg/libavcodec/h264.c
+--- a/libraries/ffmpeg/libavcodec/h264.c
++++ b/libraries/ffmpeg/libavcodec/h264.c
+@@ -3220,6 +3220,15 @@
+     if (first_slice)
+         h->pps = *h0->pps_buffers[pps_id];
+ 
++    /* XenonNow: a slice thread's context starts with current_sps_id 0 (h264_slice_header_init copies the SPS but not
++     * its id), so with any other SPS id every slice after a picture's first was refused as "SPS changed in the middle
++     * of the frame" and concealed: GeForce NOW's 960x540 stream showed its top slice over streaks. The picture's SPS
++     * is the one its first slice set up on h0. */
++    if (h != h0 && h->current_sps_id != h0->current_sps_id) {
++        h->current_sps_id = h0->current_sps_id;
++        h->sps            = h0->sps;
++    }
++
+     if (pps->sps_id != h->current_sps_id ||
+         h0->sps_buffers[pps->sps_id]->new) {
+ 
