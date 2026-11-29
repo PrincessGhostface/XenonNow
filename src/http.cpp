@@ -37,16 +37,22 @@ std::string UrlEncode(const std::string& text) {
 	return out;
 }
 
-static std::string Dechunk(const std::string& body) {
+// complete is set when the last (empty) chunk was there
+static std::string Dechunk(const std::string& body, bool& complete) {
 	std::string out;
 	size_t p = 0;
+	complete = false;
 	while (p < body.size()) {
 		size_t lineEnd = body.find("\r\n", p);
 		if (lineEnd == std::string::npos)
 			break;
 		unsigned long size = strtoul(body.c_str() + p, nullptr, 16);
 		p = lineEnd + 2;
-		if (size == 0 || p + size > body.size())
+		if (size == 0) {
+			complete = true;
+			break;
+		}
+		if (p + size > body.size())
 			break;
 		out.append(body, p, size);
 		p += size + 2;
@@ -95,8 +101,10 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 
 	std::string raw;
 	char buffer[4096];
+	bool stalled = false;
 	while (true) {
 		int read = TlsRead(connection, buffer, sizeof(buffer));
+		stalled = read == -2;    // nothing for the receive timeout
 		if (read <= 0)
 			break;
 		raw.append(buffer, read);
@@ -122,8 +130,22 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 			response.location = original.substr(start, end == std::string::npos ? std::string::npos : end - start);
 	}
 	response.body = raw.substr(headerEnd + 4);
+	bool complete = !stalled;
+	size_t length = head.find("\r\ncontent-length:");
 	if (head.find("transfer-encoding: chunked") != std::string::npos)
-		response.body = Dechunk(response.body);
+		response.body = Dechunk(response.body, complete);
+	else if (length != std::string::npos)
+		complete = response.body.size() >= strtoul(head.c_str() + length + 17, nullptr, 10);
+	// A reply cut off part way isn't one: some networks stop connections to some servers after a few KB (seen in
+	// Russia), and half a game list would read as an empty one. HTTP_STALLED in the error tells callers.
+	if (!complete) {
+		char text[160];
+		_snprintf(text, sizeof(text), "%s: the reply from %s stopped after %u KB", HTTP_STALLED, host.c_str(),
+			(unsigned)(raw.size() / 1024));
+		text[sizeof(text) - 1] = 0;
+		error = text;
+		return false;
+	}
 	return true;
 }
 

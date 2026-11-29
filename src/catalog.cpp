@@ -14,6 +14,13 @@ const char* CLIENT_VERSION = "2.0.89.154";
 const char* UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 const char* ORIGIN = "https://play.geforcenow.com";
 const int PAGE_SIZE = 200;
+// Some networks stop a connection to some servers after about 16 KB (seen in Russia): a page of 200 games is close to
+// a megabyte, about 4.7 KB a game. Once a reply stops part way, the game list comes in pages of SMALL_PAGE games with
+// two pictures and the short description, about 1 KB a game, and All games keeps the SMALL_CATALOG most popular: each
+// page is a connection of its own (with a 16 KB limit, 300 games took 7 seconds on a test console).
+const int SMALL_PAGE = 10;
+const size_t SMALL_CATALOG = 500;
+bool smallPages;
 // Most popular first, as the web client's "Most Popular" (its sortOrderDefinitions). The relevance it used to ask for
 // only means something with a search, so without one everything came back A to Z. The library is sorted by last played
 // afterwards (LaterPlayed).
@@ -102,7 +109,11 @@ bool askGenres = true;
 std::string Query() {
 	std::string query = QUERY;
 	size_t at = query.find("DESCRIPTION");
-	query.replace(at, 11, DESCRIPTION_FIELDS[descriptionField]);
+	query.replace(at, 11, smallPages && descriptionField == 0 ? "shortDescription" : DESCRIPTION_FIELDS[descriptionField]);
+	if (smallPages) {
+		at = query.find("images {");
+		query.replace(at, query.find('}', at) + 1 - at, "images { TV_BANNER HERO_IMAGE }");
+	}
 	at = query.find("GENRES");
 	return query.replace(at, 6, askGenres ? "genres" : "");
 }
@@ -284,16 +295,25 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 	games.clear();
 	std::string cursor;
 	const char* filters = ownedOnly ? "{\"variants\":{\"gfn\":{\"library\":{\"status\":{\"notEquals\":\"NOT_OWNED\"}}}}}" : "{}";
-	while (games.size() < maxGames) {
+	while (games.size() < (smallPages && !ownedOnly && maxGames > SMALL_CATALOG ? SMALL_CATALOG : maxGames)) {
 		char numbers[32];
-		_snprintf(numbers, sizeof(numbers), "%d", PAGE_SIZE);
+		_snprintf(numbers, sizeof(numbers), "%d", smallPages ? SMALL_PAGE : PAGE_SIZE);
 		numbers[sizeof(numbers) - 1] = 0;
 		std::string body = std::string("{\"query\":") + JsonQuote(Query()) + ",\"variables\":{\"vpcId\":" + JsonQuote(vpcId) +
 			",\"locale\":\"en_US\",\"sortString\":\"" + std::string(SORT) + "\",\"fetchCount\":" + numbers +
 			",\"cursor\":" + JsonQuote(cursor) + ",\"filters\":" + filters + "}}";
 		HttpResponse response;
-		if (!HttpRequest("POST", GRAPHQL, Headers(jwt, true), body, "application/json", response, error))
+		if (!HttpRequest("POST", GRAPHQL, Headers(jwt, true), body, "application/json", response, error)) {
+			if (!smallPages && error.find(HTTP_STALLED) == 0) {
+				Log("Catalog: %s, asking for %d games at a time from now on", error.c_str(), SMALL_PAGE);
+				smallPages = true;
+				error.clear();
+				games.clear();
+				cursor.clear();
+				continue;
+			}
 			break;
+		}
 		Json* reply = JsonParse(response.body);
 		const Json* apps = JsonGet(JsonGet(reply, "data"), "apps");
 		if (response.status != 200 || !apps) {
