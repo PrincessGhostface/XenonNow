@@ -277,6 +277,37 @@ MC(avg_qpel, 1, 8)
     c->TAB[IDX][14] = OP ## S ## _mc23;     \
     c->TAB[IDX][15] = OP ## S ## _mc33
 
+/* A whole 4:2:0 macroblock from whole samples (h264_mc_template.c, tools/xbmc360-h264-mc-copy.patch): the same as
+ * put16_mc00 on luma and the chroma copy on each plane, in one call. Loads go out a few rows ahead of their stores, so
+ * the in-order core isn't waiting on each load in turn. */
+void ff_gfn_copy_mb420(uint8_t *dst_y, const uint8_t *src_y, int linesize, uint8_t *dst_cb, const uint8_t *src_cb,
+                       uint8_t *dst_cr, const uint8_t *src_cr, int uvlinesize)
+{
+    int y;
+    for (y = 0; y < 16; y += 4) {
+        vec a = LOAD16(src_y), b = LOAD16(src_y + linesize);
+        vec c = LOAD16(src_y + 2 * linesize), d = LOAD16(src_y + 3 * linesize);
+        store16(dst_y, a);
+        store16(dst_y + linesize, b);
+        store16(dst_y + 2 * linesize, c);
+        store16(dst_y + 3 * linesize, d);
+        src_y += 4 * linesize;
+        dst_y += 4 * linesize;
+    }
+    for (y = 0; y < 8; y += 2) {
+        vec a = LOAD16(src_cb), b = LOAD16(src_cb + uvlinesize);
+        vec c = LOAD16(src_cr), d = LOAD16(src_cr + uvlinesize);
+        store8(dst_cb, a);
+        store8(dst_cb + uvlinesize, b);
+        store8(dst_cr, c);
+        store8(dst_cr + uvlinesize, d);
+        src_cb += 2 * uvlinesize;
+        dst_cb += 2 * uvlinesize;
+        src_cr += 2 * uvlinesize;
+        dst_cr += 2 * uvlinesize;
+    }
+}
+
 void ff_h264qpel_init_vmx(H264QpelContext *c, int bit_depth)
 {
     if (bit_depth != 8 || !ff_gfn_use_vmx)

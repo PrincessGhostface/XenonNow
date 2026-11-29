@@ -42,6 +42,9 @@ if errorlevel 1 (echo Applying the H.264 VMX patch failed & exit /b 1)
 rem Keeps the CABAC decoder's state in registers on Xenon instead of storing and reloading it for every bin
 git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-cabac-xenon.patch"
 if errorlevel 1 (echo Applying the CABAC patch failed & exit /b 1)
+rem Copies whole-sample 16x16 macroblocks (most of a still picture) in one VMX128 call instead of three
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-mc-copy.patch"
+if errorlevel 1 (echo Applying the H.264 copy patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg
 

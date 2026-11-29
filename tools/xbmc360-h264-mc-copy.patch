@@ -1,0 +1,45 @@
+diff --git a/libraries/ffmpeg/libavcodec/h264_mc_template.c b/libraries/ffmpeg/libavcodec/h264_mc_template.c
+index 2a035af..822893f 100644
+--- a/libraries/ffmpeg/libavcodec/h264_mc_template.c
++++ b/libraries/ffmpeg/libavcodec/h264_mc_template.c
+@@ -19,6 +19,11 @@
+  * Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+  */
+ 
++/* XenonNow's VMX128 code (vmx/h264qpel_vmx.c): whole-sample 16x16 copies below */
++extern int ff_gfn_use_vmx;
++void ff_gfn_copy_mb420(uint8_t *dst_y, const uint8_t *src_y, int linesize, uint8_t *dst_cb, const uint8_t *src_cb,
++                       uint8_t *dst_cr, const uint8_t *src_cr, int uvlinesize);
++
+ #undef MCFUNC
+ 
+ #if   CHROMA_IDC == 1
+@@ -77,6 +82,28 @@ static void MCFUNC(hl_motion)(H264Context *h, uint8_t *dest_y,
+     prefetch_motion(h, 0, PIXEL_SHIFT, CHROMA_IDC);
+ 
+     if (IS_16X16(mb_type)) {
++#if SIMPLE && CHROMA_IDC == 1 && BITS == 8
++        /* XenonNow: a whole macroblock predicted from whole luma and chroma samples of one picture (most of a still or
++           slow picture) is a plain copy. One call copies it, instead of mc_part's three, with their weight, edge and
++           interpolation checks. Anything else, or C mode for comparisons, takes FFmpeg's path. */
++        const int list = IS_DIR(mb_type, 0, 0) ? 0 : 1;
++        if (ff_gfn_use_vmx && !h->use_weight && IS_DIR(mb_type, 0, list) && !IS_DIR(mb_type, 0, list ^ 1) &&
++            !MB_FIELD && h->picture_structure == PICT_FRAME && !(CONFIG_GRAY && h->flags & CODEC_FLAG_GRAY)) {
++            const int mx = h->mv_cache[list][scan8[0]][0];
++            const int my = h->mv_cache[list][scan8[0]][1];
++            const int x  = 16 * h->mb_x + (mx >> 2);
++            const int y  = 16 * h->mb_y + (my >> 2);
++            if (!((mx | my) & 7) && x >= 0 && y >= 0 &&
++                x + 16 <= 16 * h->mb_width && y + 16 <= 16 * h->mb_height) {
++                Picture *pic = &h->ref_list[list][h->ref_cache[list][scan8[0]]];
++                const int uv = (x >> 1) + (y >> 1) * h->mb_uvlinesize;
++                ff_gfn_copy_mb420(dest_y, pic->f.data[0] + x + y * h->mb_linesize, h->mb_linesize,
++                                  dest_cb, pic->f.data[1] + uv, dest_cr, pic->f.data[2] + uv, h->mb_uvlinesize);
++                prefetch_motion(h, 1, PIXEL_SHIFT, CHROMA_IDC);
++                return;
++            }
++        }
++#endif
+         mc_part(h, 0, 1, 16, 0, dest_y, dest_cb, dest_cr, 0, 0,
+                 qpix_put[0], chroma_put[0], qpix_avg[0], chroma_avg[0],
+                 weight_op, weight_avg,
