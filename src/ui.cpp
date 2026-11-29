@@ -7,6 +7,7 @@
 #include "images.h"
 #include "qr.h"
 #include "update.h"
+#include "net.h"
 #include <xgraphics.h>
 #include <d3dx9.h>
 #include <math.h>
@@ -108,12 +109,12 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING };
+	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY };
 const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
 	ROW_RECORD, ROW_BENCHMARK, ROW_SCREENSHOTS,
 #endif
-	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_SIGN_OUT };
+	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SIGN_OUT };
 const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
 const char* const CATEGORIES[3] = { "Stream", "Decoder", "Account" };
 int settingsCategory, settingsRow;
@@ -948,7 +949,8 @@ void DrawDetail() {
 
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
-		"Record next game", "Decoder benchmark", "Screenshot button", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging" };
+		"Record next game", "Decoder benchmark", "Screenshot button", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging",
+		"API proxy" };
 	return names[row];
 }
 
@@ -969,6 +971,7 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_SIGN_OUT: return "Sign out";
 	case ROW_UPDATE_CHECK: return settings.checkUpdates ? "On" : "Off";
 	case ROW_LOGGING: return settings.detailedLog ? "On" : "Off";
+	case ROW_PROXY: return settings.useProxy ? "On" : "Off";
 	case ROW_UPDATE: {
 		if (!settings.checkUpdates)
 			return "Checks are off";
@@ -1021,6 +1024,24 @@ const char* RowNote(SettingsRowId row) {
 	case ROW_LOGGING:
 		return "Adds network and video details to XenonNow.log while you play. Turn it on when asked for help, play "
 			"until the problem happens, then send XenonNow.log and XenonNow.previous.log.";
+	case ROW_PROXY: {
+		// The address without a login in it, which may be someone's password
+		static std::string note;
+		Proxy proxy;
+		std::string error;
+		if (settings.proxy.empty())
+			return "For countries GeForce NOW doesn't serve: game lists and starting games go through a proxy in a "
+				"country it does. Add a line proxy=host:port to settings.txt in the XenonNow folder, then turn this on.";
+		if (!ProxyParse(settings.proxy, proxy, error))
+			note = "proxy= in settings.txt can't be used: " + error + ".";
+		else if (!settings.useProxy)
+			note = "Off: GeForce NOW is reached directly. Turn on to go through " + proxy.host + " for game lists and "
+				"starting games.";
+		else
+			note = "Game lists and starting games go through " + std::string(proxy.type == PROXY_SOCKS5 ? "the SOCKS5 "
+				"proxy " : "the proxy ") + proxy.host + ". Sign-in and the stream itself connect directly.";
+		return note.c_str();
+	}
 	case ROW_UPDATE:
 		if (!settings.checkUpdates)
 			return "Turn on Check for updates to look for new versions.";
@@ -1048,7 +1069,7 @@ const char* CategoryNote(int category) {
 	static const char* const notes[3] = {
 		"Picture size, frame rate and how much bandwidth the stream may use.",
 		"How the Xbox 360 decodes the video: speed against picture quality.",
-		"Your GeForce NOW login on this console, updates and logging.",
+		"Your GeForce NOW login on this console, updates, logging and the API proxy.",
 	};
 	return notes[category];
 }
@@ -1060,9 +1081,10 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 		Shape(Box(x, y, w, 64, 0x00000000, 10).Outline(2, ACCENT));
 	Text(x + 24, y + 17, LABEL, RowName(row), row == ROW_SIGN_OUT ? DANGER : TEXT);
 	std::string value = RowValue(row);
-	if (row == ROW_RECORD || row == ROW_SCREENSHOTS || row == ROW_UPDATE_CHECK || row == ROW_LOGGING) {
+	if (row == ROW_RECORD || row == ROW_SCREENSHOTS || row == ROW_UPDATE_CHECK || row == ROW_LOGGING ||
+		row == ROW_PROXY) {
 		Toggle(x + w - 88, y + 18, row == ROW_RECORD ? settings.record : row == ROW_SCREENSHOTS ? settings.screenshots :
-			row == ROW_LOGGING ? settings.detailedLog : settings.checkUpdates);
+			row == ROW_LOGGING ? settings.detailedLog : row == ROW_PROXY ? settings.useProxy : settings.checkUpdates);
 	} else if (row == ROW_UPDATE) {
 		bool ready = settings.checkUpdates && UpdateInstallable();
 		TextRight(x + w - 24, y + 17, ready ? LABEL_BOLD : LABEL, value.c_str(), ready ? ACCENT : MUTED);
@@ -1750,6 +1772,12 @@ void SettingsInput(WORD pressed) {
 	}
 	if (row == ROW_LOGGING && (step || (pressed & XINPUT_GAMEPAD_A)))
 		settings.detailedLog = !settings.detailedLog;
+	// Only with an address in settings.txt; the next request already uses the change
+	if (row == ROW_PROXY && (step || (pressed & XINPUT_GAMEPAD_A)) && (settings.useProxy || !settings.proxy.empty())) {
+		settings.useProxy = !settings.useProxy;
+		std::string error;
+		SettingsApplyProxy(settings, error);
+	}
 	if (row == ROW_UPDATE_CHECK && (step || (pressed & XINPUT_GAMEPAD_A))) {
 		settings.checkUpdates = !settings.checkUpdates;
 		if (settings.checkUpdates)

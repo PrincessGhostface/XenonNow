@@ -35,7 +35,13 @@ struct Settings {
 	bool screenshots;   // developer option: both sticks save a screenshot in game:\screenshots
 	bool checkUpdates;  // look for a newer release on GitHub at startup (updates still only install when chosen)
 	bool detailedLog;   // network, decoder and input stats in the log every 5 seconds while streaming
+	bool useProxy;      // send GeForce NOW's API requests through proxy (http.h, HttpSetProxy)
+	std::string proxy;  // [http:// or socks5://][user:password@]host:port, typed into settings.txt
 };
+
+// Points HttpSetProxy at the proxy the settings choose (none when it's off or empty). SettingsLoad and SettingsSave do
+// it themselves. False when the address can't be used; error says why.
+bool SettingsApplyProxy(const Settings& settings, std::string& error);
 
 // The saved settings, or the defaults for anything missing
 Settings SettingsLoad();

@@ -15,7 +15,19 @@ void* TlsRandomContext();
 // An mbedTLS error code as "-0xNNNN text"
 std::string TlsError(int code);
 
-TlsConnection* TlsConnect(const std::string& host, int port, std::string& error);
+// A proxy for API requests (OpenNOW's session proxy): an HTTP proxy that takes CONNECT, or a SOCKS5 one. It's written
+// [http:// or socks5://][user:password@]host:port; without a scheme it's HTTP.
+enum ProxyType { PROXY_NONE, PROXY_HTTP, PROXY_SOCKS5 };
+struct Proxy {
+	ProxyType type;
+	std::string host, user, password;
+	int port;
+};
+// False with a reason when text isn't a proxy address; an empty text is PROXY_NONE
+bool ProxyParse(const std::string& text, Proxy& proxy, std::string& error);
+
+// Through proxy when it's given and not PROXY_NONE: the proxy only carries the bytes, TLS still checks host's certificate
+TlsConnection* TlsConnect(const std::string& host, int port, std::string& error, const Proxy* proxy = nullptr);
 // Returns false on any error
 bool TlsWrite(TlsConnection* connection, const void* data, size_t length);
 // Returns the bytes read, 0 when the peer closed, -1 on error, -2 when nothing arrived within the timeout

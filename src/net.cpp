@@ -220,10 +220,204 @@ static const char* AddressText(IN_ADDR address) {
 	return text;
 }
 
-TlsConnection* TlsConnect(const std::string& host, int port, std::string& error) {
+bool ProxyParse(const std::string& raw, Proxy& proxy, std::string& error) {
+	proxy.type = PROXY_NONE;
+	proxy.host.clear();
+	proxy.user.clear();
+	proxy.password.clear();
+	proxy.port = 0;
+	size_t first = raw.find_first_not_of(" \t\r\n"), last = raw.find_last_not_of(" \t\r\n");
+	if (first == std::string::npos)
+		return true;
+	std::string text = raw.substr(first, last - first + 1);
+	error = "use host:port, http://host:port or socks5://host:port";
+	ProxyType type = PROXY_HTTP;
+	size_t scheme = text.find("://");
+	if (scheme != std::string::npos) {
+		std::string name = text.substr(0, scheme);
+		for (size_t i = 0; i < name.size(); i++)
+			name[i] = (char)tolower((unsigned char)name[i]);
+		if (name == "socks5" || name == "socks5h")
+			type = PROXY_SOCKS5;
+		else if (name != "http")
+			return false;
+		text = text.substr(scheme + 3);
+	}
+	if (!text.empty() && text[text.size() - 1] == '/')
+		text.erase(text.size() - 1);
+	size_t at = text.rfind('@');
+	if (at != std::string::npos) {
+		std::string login = text.substr(0, at);
+		size_t colon = login.find(':');
+		proxy.user = login.substr(0, colon);
+		proxy.password = colon == std::string::npos ? "" : login.substr(colon + 1);
+		text = text.substr(at + 1);
+		if (proxy.user.empty() || proxy.user.size() > 255 || proxy.password.size() > 255)
+			return false;
+	}
+	size_t colon = text.rfind(':');
+	if (colon == std::string::npos || colon == 0 || colon + 1 == text.size() ||
+		text.find_first_not_of("0123456789", colon + 1) != std::string::npos)
+		return false;
+	int port = atoi(text.c_str() + colon + 1);
+	if (port < 1 || port > 65535)
+		return false;
+	proxy.host = text.substr(0, colon);
+	proxy.port = port;
+	proxy.type = type;
+	error.clear();
+	return true;
+}
+
+namespace {
+
+bool SendAll(SOCKET s, const std::string& data) {
+	size_t sent = 0;
+	while (sent < data.size()) {
+		int n = send(s, data.data() + sent, (int)(data.size() - sent), 0);
+		if (n <= 0)
+			return false;
+		sent += n;
+	}
+	return true;
+}
+
+bool ReceiveAll(SOCKET s, unsigned char* buffer, size_t length) {
+	size_t got = 0;
+	while (got < length) {
+		int n = recv(s, (char*)buffer + got, (int)(length - got), 0);
+		if (n <= 0)
+			return false;
+		got += n;
+	}
+	return true;
+}
+
+std::string Base64(const std::string& in) {
+	static const char digits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	std::string out;
+	for (size_t i = 0; i < in.size(); i += 3) {
+		unsigned int v = (unsigned char)in[i] << 16;
+		if (i + 1 < in.size())
+			v |= (unsigned char)in[i + 1] << 8;
+		if (i + 2 < in.size())
+			v |= (unsigned char)in[i + 2];
+		out += digits[(v >> 18) & 63];
+		out += digits[(v >> 12) & 63];
+		out += i + 1 < in.size() ? digits[(v >> 6) & 63] : '=';
+		out += i + 2 < in.size() ? digits[v & 63] : '=';
+	}
+	return out;
+}
+
+// Asks an HTTP proxy for a tunnel to host:port. The server sends nothing before our TLS hello, so reading the proxy's
+// reply up to the blank line can't take any of its bytes.
+bool HttpTunnel(SOCKET s, const Proxy& proxy, const std::string& host, int port, std::string& error) {
+	char target[300];
+	_snprintf(target, sizeof(target), "%s:%d", host.c_str(), port);
+	target[sizeof(target) - 1] = 0;
+	std::string request = std::string("CONNECT ") + target + " HTTP/1.1\r\nHost: " + target + "\r\n";
+	if (!proxy.user.empty())
+		request += "Proxy-Authorization: Basic " + Base64(proxy.user + ":" + proxy.password) + "\r\n";
+	request += "\r\n";
+	if (!SendAll(s, request)) {
+		error = "the proxy closed the connection";
+		return false;
+	}
+	std::string reply;
+	char c;
+	while (reply.size() < 8192 && (reply.size() < 4 || reply.compare(reply.size() - 4, 4, "\r\n\r\n") != 0)) {
+		if (recv(s, &c, 1, 0) != 1) {
+			error = "the proxy didn't answer";
+			return false;
+		}
+		reply += c;
+	}
+	size_t space = reply.find(' ');
+	int status = space == std::string::npos ? 0 : atoi(reply.c_str() + space + 1);
+	if (status / 100 != 2) {
+		std::string line = reply.substr(0, reply.find("\r\n"));
+		error = status == 407 ? "the proxy wants a login (user:password@host:port)"
+			: "the proxy refused: " + line.substr(0, 80);
+		return false;
+	}
+	return true;
+}
+
+// SOCKS5 (RFC 1928, login from RFC 1929), with the host name passed on so the proxy looks it up
+bool Socks5Tunnel(SOCKET s, const Proxy& proxy, const std::string& host, int port, std::string& error) {
+	bool login = !proxy.user.empty();
+	std::string hello("\x05\x01", 2);
+	hello += login ? '\x02' : '\x00';
+	unsigned char reply[262];
+	if (!SendAll(s, hello) || !ReceiveAll(s, reply, 2) || reply[0] != 5) {
+		error = "no SOCKS5 answer from the proxy";
+		return false;
+	}
+	if (reply[1] == 2 && login) {
+		std::string auth(1, '\x01');
+		auth += (char)proxy.user.size();
+		auth += proxy.user;
+		auth += (char)proxy.password.size();
+		auth += proxy.password;
+		if (!SendAll(s, auth) || !ReceiveAll(s, reply, 2) || reply[1] != 0) {
+			error = "the proxy didn't accept the login";
+			return false;
+		}
+	} else if (reply[1] != 0) {
+		error = login ? "the proxy didn't accept the login" : "the proxy wants a login (user:password@host:port)";
+		return false;
+	}
+	if (host.size() > 255) {
+		error = "host name too long for SOCKS5";
+		return false;
+	}
+	std::string request("\x05\x01\x00\x03", 4);
+	request += (char)host.size();
+	request += host;
+	request += (char)((port >> 8) & 0xFF);
+	request += (char)(port & 0xFF);
+	if (!SendAll(s, request) || !ReceiveAll(s, reply, 4)) {
+		error = "the proxy closed the connection";
+		return false;
+	}
+	if (reply[1] != 0) {
+		char text[64];
+		_snprintf(text, sizeof(text), "the proxy couldn't reach the server (SOCKS5 error %d)", reply[1]);
+		text[sizeof(text) - 1] = 0;
+		error = text;
+		return false;
+	}
+	// The address the proxy bound, then its port
+	size_t rest = reply[3] == 1 ? 4 : reply[3] == 4 ? 16 : 0;
+	if (reply[3] == 3) {
+		if (!ReceiveAll(s, reply, 1)) {
+			error = "the proxy closed the connection";
+			return false;
+		}
+		rest = reply[0];
+	}
+	if (!ReceiveAll(s, reply, rest + 2)) {
+		error = "the proxy closed the connection";
+		return false;
+	}
+	return true;
+}
+
+}  // namespace
+
+TlsConnection* TlsConnect(const std::string& host, int port, std::string& error, const Proxy* proxy) {
+	if (proxy && proxy->type == PROXY_NONE)
+		proxy = nullptr;
+	// Through a proxy, the proxy is what's connected to, and it looks host up
+	const std::string& dialHost = proxy ? proxy->host : host;
+	int dialPort = proxy ? proxy->port : port;
 	IN_ADDR address;
-	if (!NetResolve(host, address, error))
+	if (!NetResolve(dialHost, address, error)) {
+		if (proxy)
+			error = "proxy: " + error;
 		return nullptr;
+	}
 
 	TlsConnection* connection = new TlsConnection;
 	connection->socket = OpenSocket(SOCK_STREAM, IPPROTO_TCP);
@@ -236,18 +430,24 @@ TlsConnection* TlsConnect(const std::string& host, int port, std::string& error)
 	sockaddr_in to;
 	memset(&to, 0, sizeof(to));
 	to.sin_family = AF_INET;
-	to.sin_port = htons((u_short)port);
+	to.sin_port = htons((u_short)dialPort);
 	to.sin_addr = address;
 	if (connect(connection->socket, (sockaddr*)&to, sizeof(to)) == SOCKET_ERROR) {
-		char text[96];
-		_snprintf(text, sizeof(text), "connect to %s (%s):%d failed (%d)", host.c_str(), AddressText(address), port,
-			WSAGetLastError());
+		char text[128];
+		_snprintf(text, sizeof(text), "%sconnect to %s (%s):%d failed (%d)", proxy ? "proxy: " : "", dialHost.c_str(),
+			AddressText(address), dialPort, WSAGetLastError());
 		text[sizeof(text) - 1] = 0;
 		error = text;
 		TlsClose(connection);
 		return nullptr;
 	}
 	TlsSetTimeout(connection, 15000);
+	if (proxy && !(proxy->type == PROXY_SOCKS5 ? Socks5Tunnel : HttpTunnel)(connection->socket, *proxy, host, port,
+		error)) {
+		error = "proxy: " + error;
+		TlsClose(connection);
+		return nullptr;
+	}
 
 	int result = mbedtls_ssl_setup(&connection->ssl, &config);
 	if (!result)

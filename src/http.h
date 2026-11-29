@@ -26,6 +26,12 @@ bool HttpRequest(const char* method, const std::string& url, const std::vector<s
 	const std::string& body, const char* contentType, HttpResponse& response, std::string& error,
 	HttpProgress progress = nullptr);
 
+// The API proxy (Settings, Account: API proxy). GeForce NOW's API requests go through it, the game lists and starting
+// and resuming games among them, so it can be reached from countries it doesn't serve. Sign-in, GitHub and the stream
+// itself stay direct, as with OpenNOW's session proxy. An empty text turns it off; so does one that isn't a proxy
+// address, which returns false with the reason.
+bool HttpSetProxy(const std::string& text, std::string& error);
+
 std::string UrlEncode(const std::string& text);
 
 // Splits https://host[:port]/path, or wss://, into its parts

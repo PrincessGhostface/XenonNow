@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "platform.h"
+#include "http.h"
 #include <stdlib.h>
 #include <stdio.h>
 
@@ -48,9 +49,12 @@ Settings SettingsLoad() {
 	s.checkUpdates = true;
 	s.detailedLog = false;    // off until someone needs it for a bug report
 	s.screenshots = true;
-	std::string text;
-	if (!ReadFileString(PATH, text))
+	s.useProxy = false;
+	std::string text, proxyError;
+	if (!ReadFileString(PATH, text)) {
+		SettingsApplyProxy(s, proxyError);
 		return s;
+	}
 	std::string value = Value(text, "resolution");
 	for (int r = 0; r < RESOLUTION_COUNT; r++) {
 		char name[16];
@@ -83,6 +87,9 @@ Settings SettingsLoad() {
 	value = Value(text, "detailed_log");
 	if (!value.empty())
 		s.detailedLog = value == "on";
+	s.proxy = Value(text, "proxy");
+	// A proxy= line added by hand is used unless the settings screen turned it off
+	s.useProxy = !s.proxy.empty() && Value(text, "proxy_on") != "off";
 	value = Value(text, "max_kbps");
 	int kbps = atoi(value.c_str());
 	for (int i = 0; i < BITRATE_CHOICE_COUNT; i++)
@@ -92,7 +99,18 @@ Settings SettingsLoad() {
 	s.record = false;
 	s.screenshots = false;
 #endif
+	SettingsApplyProxy(s, proxyError);
 	return s;
+}
+
+bool SettingsApplyProxy(const Settings& s, std::string& error) {
+	error.clear();
+	if (!HttpSetProxy(s.useProxy ? s.proxy : std::string(), error)) {
+		Log("API proxy: %s can't be used: %s", s.proxy.find('@') == std::string::npos ? s.proxy.c_str() : "the address",
+			error.c_str());
+		return false;
+	}
+	return true;
 }
 
 bool SettingsSave(const Settings& s) {
@@ -104,7 +122,11 @@ bool SettingsSave(const Settings& s) {
 		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.screenshots ? "on" : "off", s.checkUpdates ? "on" : "off",
 		s.detailedLog ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
-	if (!WriteFileString(PATH, text))
+	// Kept even while it's off, so turning it back on finds it
+	std::string all = std::string(text) + "proxy_on=" + (s.useProxy ? "on" : "off") + "\r\nproxy=" + s.proxy + "\r\n";
+	std::string proxyError;
+	SettingsApplyProxy(s, proxyError);
+	if (!WriteFileString(PATH, all))
 		return false;
 	// settings.txt now holds what these files used to switch
 	DeleteFileA("game:\\hd.txt");

@@ -41,6 +41,10 @@ in software, with (half) hand-written VMX128 code for the hottest parts of the d
   mouse cursor and an on-screen keyboard.
 - **Settings:** resolution, frame rate, max bitrate, deblocking (Auto skips it while the console falls behind),
   decoder threads and detailed logging for bug reports.
+- **API proxy:** for countries GeForce NOW doesn't serve, as in OpenNOW. Add a line `proxy=host:port` to
+  `settings.txt` in the XenonNow folder (`socks5://host:port` and `user:password@host:port` work too) and turn on
+  Settings → Account → API proxy. The game lists and starting games go through the proxy; sign-in and the stream
+  itself connect directly.
 - **Optional updates:** XenonNow tells you when a new version is out, and Settings → Account → Update XenonNow
   installs it and restarts. Nothing installs unless you choose it, and Check for updates turns the check off.
 
@@ -136,4 +140,5 @@ XenonNow's own code is under the [MIT License](LICENSE). The third-party code be
 - pthreads-win32, Xbox port (LGPL-2.1), from the same XBMC-360 folder
 - libopus 1.5.2 (BSD-3), with `tools/opus-1.5.2-c89.patch`
 - Protocol details follow OpenNOW-vita (MPL-2.0)
+- The API proxy follows OpenNOW's session proxy (MIT)
 - Inter 4.1 and Sora (SIL Open Font License 1.1, `licenses/`), baked into `src/ui_fonts.h` by `tools/build_fonts.py`

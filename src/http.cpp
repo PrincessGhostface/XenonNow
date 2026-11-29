@@ -65,6 +65,18 @@ namespace {
 // mbedTLS shares one random generator and configuration (net.cpp), so requests from the worker and the image loader
 // take turns
 CRITICAL_SECTION lock;
+Proxy proxy;    // under lock
+
+bool EndsWith(const std::string& text, const char* end) {
+	size_t n = strlen(end);
+	return text.size() >= n && text.compare(text.size() - n, n, end) == 0;
+}
+
+// Everything of GeForce NOW's but the sign-in, like OpenNOW's session proxy
+bool ThroughProxy(const std::string& host) {
+	return proxy.type != PROXY_NONE && host != "login.nvidia.com" && !EndsWith(host, "github.com") &&
+		!EndsWith(host, "githubusercontent.com");
+}
 
 bool Request(const char* method, const std::string& url, const std::vector<std::string>& headers,
 	const std::string& body, const char* contentType, HttpResponse& response, std::string& error,
@@ -75,7 +87,7 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 		error = "bad URL " + url;
 		return false;
 	}
-	TlsConnection* connection = TlsConnect(host, port, error);
+	TlsConnection* connection = TlsConnect(host, port, error, ThroughProxy(host) ? &proxy : nullptr);
 	if (!connection)
 		return false;
 
@@ -153,6 +165,24 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 
 void HttpInit() {
 	InitializeCriticalSection(&lock);
+	proxy.type = PROXY_NONE;
+	proxy.port = 0;
+}
+
+bool HttpSetProxy(const std::string& text, std::string& error) {
+	Proxy parsed;
+	bool ok = ProxyParse(text, parsed, error);
+	EnterCriticalSection(&lock);
+	bool changed = parsed.type != proxy.type || parsed.host != proxy.host || parsed.port != proxy.port;
+	proxy = parsed;
+	LeaveCriticalSection(&lock);
+	// The address only: a login in it stays out of the log
+	if (changed && parsed.type == PROXY_NONE)
+		Log("API proxy: off");
+	else if (changed)
+		Log("API proxy: %s %s:%d%s", parsed.type == PROXY_SOCKS5 ? "SOCKS5" : "HTTP", parsed.host.c_str(), parsed.port,
+			parsed.user.empty() ? "" : " with a login");
+	return ok;
 }
 
 void HttpLock() {
