@@ -1129,12 +1129,6 @@ void GfnRun() {
 
 	std::string clientId = NewUuid();
 	ApplySettings();
-	if (settings.record) {
-		// Record records one game: the next one would replace the clip
-		Settings saved = SettingsLoad();
-		saved.record = false;
-		SettingsSave(saved);
-	}
 	Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
 		streamWidth, streamHeight, settings.fps, settings.maxKbps);
 	char starting[160];

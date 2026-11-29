@@ -841,7 +841,7 @@ const char* RowNote(SettingsRowId row) {
 			: settings.deblocking == DEBLOCK_ON ? "Always smooths the edges between blocks. Busy scenes can stutter."
 			: "Fastest decoding, but a blockier picture.";
 	case ROW_THREADS: return threadNotes[settings.decodeThreads - 1];
-	case ROW_RECORD: return "Saves the first 20 seconds of the next game's video for the decoder benchmark, then turns off.";
+	case ROW_RECORD: return "In a game, click both sticks to save 20 seconds of video for the decoder benchmark. Turns off once saved.";
 	case ROW_BENCHMARK: return "Times the decoder on the recorded clip. Takes about a minute.";
 	case ROW_SIGN_OUT: return "Forget this console's GeForce NOW login. You'll sign in again with a code.";
 	case ROW_UPDATE_CHECK:

@@ -66,8 +66,11 @@ void __cdecl main() {
 #endif
 		}
 #if GFN_DEVELOPER_OPTIONS
-		if (sticks && !sticksHeld)
+		if (sticks && !sticksHeld) {
 			UiScreenshot();
+			if (g_streaming)
+				VideoStartRecording();
+		}
 		sticksHeld = sticks;
 #endif
 		if (!comboHeld || !g_streaming)

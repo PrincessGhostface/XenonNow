@@ -17,6 +17,7 @@ void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint
 
 // Network thread: true until the first keyframe, and after a damaged or skipped picture until the next one
 bool VideoWaitingForKeyframe();
+void VideoStartRecording();    // with the Record setting on: record from the next keyframe (developer builds)
 
 struct VideoStats {
 	unsigned int accessUnits, keyframes, decoded, dropped, lostPackets, decodeErrors;

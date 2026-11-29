@@ -99,19 +99,21 @@ unsigned int pictureNumber;
 AVCodecContext* context;
 AVFrame* picture;
 
-// Recorder: with the Record setting on, the first access units from a keyframe on are kept in memory
-// as [length, 4 bytes big endian][Annex B data] and written to game:\record.avc once complete. The benchmark
-// decodes that file.
+// Recorder: with the Record setting on, clicking both sticks in a game (VideoStartRecording) asks for a keyframe, and
+// the access units from it on are kept in memory as [length, 4 bytes big endian][Annex B data] and written to
+// game:\record.avc once complete. The benchmark decodes that file. Waiting for the click leaves out the lobby and
+// loading screens, which hardly exercise the decoder.
 const unsigned int RECORD_UNITS = 600;    // 20 seconds at 30 fps
 const char* const RECORD_PATH = "game:\\record.avc";
 bool recording;
+volatile bool recordArmed;    // both sticks clicked: record from the next keyframe on
 std::vector<unsigned char> recorded;
 unsigned int recordedUnits;
 
 void SaveRecording();
 
 void RecordAccessUnit() {
-	if (!recording || recordedUnits >= RECORD_UNITS || (!recordedUnits && !auKey))
+	if (!recording || !recordArmed || recordedUnits >= RECORD_UNITS || (!recordedUnits && !auKey))
 		return;
 	size_t length = au.size(), at = recorded.size();
 	recorded.resize(at + 4 + length);
@@ -132,6 +134,13 @@ struct Recording {
 DWORD WINAPI WriteRecording(LPVOID parameter) {
 	Recording* r = (Recording*)parameter;
 	bool ok = WriteFileString(RECORD_PATH, r->data);
+	if (ok) {
+		// Record keeps one clip: turned off once it's saved, as the next game would replace it. Not when the game
+		// starts, so a game that fails to start or is quit before the sticks are clicked doesn't use it up.
+		Settings saved = SettingsLoad();
+		saved.record = false;
+		SettingsSave(saved);
+	}
 	Log("Video: %s %u access units (%u KB) to %s", ok ? "recorded" : "failed to record", r->units,
 		(unsigned)(r->data.size() / 1024), RECORD_PATH);
 	delete r;
@@ -580,10 +589,11 @@ bool VideoStart(std::string& error, const Settings& settings) {
 	InitializeOnce();
 	ff_gfn_use_vmx = 1;
 	recording = settings.record;
+	recordArmed = false;
 	recorded.clear();
 	recordedUnits = 0;
 	if (recording)
-		Log("Video: recording the first %u access units", RECORD_UNITS);
+		Log("Video: click both sticks to record %u access units", RECORD_UNITS);
 	AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
 	context = codec ? avcodec_alloc_context3(codec) : nullptr;
 	picture = avcodec_alloc_frame();
@@ -685,6 +695,14 @@ void VideoPacket(const unsigned char* payload, size_t length, uint16_t seq, uint
 	}
 	if (marker)
 		FinishAccessUnit();
+}
+
+void VideoStartRecording() {
+	if (!recording || recordArmed)
+		return;
+	recordArmed = true;
+	refreshWanted = true;
+	Log("Video: recording %u access units from the next keyframe", RECORD_UNITS);
 }
 
 bool VideoWaitingForKeyframe() {
