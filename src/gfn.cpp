@@ -927,8 +927,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	answer.height = streamHeight;
 	answer.fps = settings.fps;
 	answer.maxKbps = settings.maxKbps;
-	// One slice per decoder thread: each thread decodes its own part of every picture (see video.cpp)
-	answer.slices = settings.decodeThreads >= 1 && settings.decodeThreads <= 6 ? settings.decodeThreads : 4;
+	// Two slices per decoder thread, shared out as threads free up (see video.cpp)
+	answer.slices = StreamSlices(settings);
 	std::string answerSdp = BuildAnswer(offer, answer);
 	WriteFileString("game:\\answer.sdp", answerSdp);
 	SignalingSendPeer(sig, "{\"type\":\"answer\",\"sdp\":" + JsonQuote(answerSdp) + ",\"nvstSdp\":" +

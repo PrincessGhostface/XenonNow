@@ -109,9 +109,10 @@ builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 - **WebRTC from scratch:** ICE, DTLS-SRTP (mbedTLS) and SCTP data channels, written for the console. It has no
   browser engine to borrow.
 - **Video:** FFmpeg 1.2's H.264 decoder from XBMC-360, patched to hand out each picture as soon as it's decoded, and
-  split over decoder threads on the 360's hardware threads: GeForce NOW encodes one slice per thread, and each
-  thread decodes its own slice of every picture. Four threads fill the second and third cores and leave the first
-  to drawing and sound; a fifth and sixth can share it, but then the slowest slice holds up every picture. Its CABAC decoder keeps its state in registers, because
+  split over decoder threads on the 360's hardware threads: GeForce NOW encodes two slices per thread, and each
+  thread takes the next slice of a picture as it finishes one, so a thread with light slices (sky, a HUD) takes
+  more instead of waiting. Four threads fill the second and third cores and leave the first to drawing and sound; a
+  fifth and sixth can share it, but don't make it faster. Its CABAC decoder keeps its state in registers, because
   storing a value and loading it straight back stalls the 360's CPU for dozens of cycles.
 - **VMX128:** `vmx/` has vector versions of the decoder's hot spots: motion compensation, the inverse transform
   (IDCT), the deblocking filter and memory prefetch. They are bit for bit the same as FFmpeg's C. VMX128 has no

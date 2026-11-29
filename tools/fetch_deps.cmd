@@ -48,6 +48,9 @@ if errorlevel 1 (echo Applying the H.264 copy patch failed & exit /b 1)
 rem Gives slice threads the picture's SPS id: with any id but 0, every slice after the first was refused
 git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-slice-sps.patch"
 if errorlevel 1 (echo Applying the H.264 slice SPS patch failed & exit /b 1)
+rem Lets a picture have more slices than decoder threads, shared out as each thread frees up
+git -C "%XBMC%" apply "%ROOT%\tools\xbmc360-h264-slice-batches.patch"
+if errorlevel 1 (echo Applying the H.264 slice batches patch failed & exit /b 1)
 :ffmpeg_done
 echo FFmpeg 1.2 (XBMC-360 %XBMC_COMMIT:~0,8%) in %XBMC%\libraries\ffmpeg
 

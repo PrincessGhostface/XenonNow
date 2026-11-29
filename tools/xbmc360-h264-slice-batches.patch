@@ -1,0 +1,32 @@
+diff --git a/libraries/ffmpeg/libavcodec/h264.c b/libraries/ffmpeg/libavcodec/h264.c
+--- a/libraries/ffmpeg/libavcodec/h264.c
++++ b/libraries/ffmpeg/libavcodec/h264.c
+@@ -1157,10 +1157,17 @@
+     }
+ }
+ 
++/* XenonNow: slice contexts to allocate with slice threads, when more than the threads. A picture's slices are decoded
++ * in batches of up to one per context, and the threads take the next slice of a batch as each finishes one; with more
++ * slices than threads, a thread that got light slices (sky, a HUD) or runs slower (it shares a busy core) just takes
++ * fewer, instead of the picture waiting for it. 0 keeps FFmpeg's one context per thread. */
++int ff_gfn_slice_contexts;
++
+ int ff_h264_alloc_tables(H264Context *h)
+ {
+     const int big_mb_num    = h->mb_stride * (h->mb_height + 1);
+-    const int row_mb_num    = 2*h->mb_stride*FFMAX(h->avctx->thread_count, 1);
++    /* a row per slice context (clone_tables), not per thread */
++    const int row_mb_num    = 2*h->mb_stride*FFMAX(FFMAX(h->avctx->thread_count, ff_gfn_slice_contexts), 1);
+     int x, y, i;
+ 
+     FF_ALLOCZ_OR_GOTO(h->avctx, h->intra4x4_pred_mode,
+@@ -3012,6 +3019,9 @@
+                     h->avctx->thread_count : 1;
+     int i;
+ 
++    if (nb_slices > 1 && ff_gfn_slice_contexts > nb_slices)
++        nb_slices = ff_gfn_slice_contexts;
++
+     if(    FFALIGN(h->avctx->width , 16                                 ) == h->width
+         && FFALIGN(h->avctx->height, 16*(2 - h->sps.frame_mbs_only_flag)) == h->height
+         && !h->sps.crop_right && !h->sps.crop_bottom

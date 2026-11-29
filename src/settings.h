@@ -31,3 +31,9 @@ bool SettingsSave(const Settings& settings);
 // The choices for maxKbps, in the order the settings screen steps through them
 extern const int BITRATE_CHOICES[];
 extern const int BITRATE_CHOICE_COUNT;
+
+// Slices the server cuts each picture into: two per decoder thread, which take the next one as each finishes, so a
+// thread with light slices (sky, a HUD) or on a busy core takes fewer instead of the picture waiting for it
+inline int StreamSlices(const Settings& s) {
+	return s.decodeThreads > 1 && s.decodeThreads <= 6 ? 2 * s.decodeThreads : 1;
+}

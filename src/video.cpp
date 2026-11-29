@@ -23,6 +23,7 @@ HRESULT DmSetThreadContext(DWORD, PVOID) { return E_FAIL; }
 
 // tools/xbmc360-pthreads-affinity.patch: which hardware thread the next pthread goes to
 extern "C" volatile long gfn_pthread_next;
+extern "C" int ff_gfn_slice_contexts;    // h264.c (tools/xbmc360-h264-slice-batches.patch)
 
 namespace {
 
@@ -444,6 +445,7 @@ AVCodecContext* OpenBenchDecoder(int threads) {
 struct BenchPass {
 	const std::vector<std::string>* units;
 	int threads;
+	int contexts;    // slices decoded as one batch: 0 for one per thread
 	bool deblock;
 	unsigned int pictures, ms, decodeMsMax;
 	uint32_t checksum;
@@ -463,6 +465,7 @@ uint32_t ChecksumPicture(uint32_t crc, const AVFrame* f, int w, int h) {
 
 DWORD WINAPI RunBenchPass(LPVOID parameter) {
 	BenchPass* pass = (BenchPass*)parameter;
+	ff_gfn_slice_contexts = pass->contexts;
 	AVCodecContext* c = OpenBenchDecoder(pass->threads);
 	if (c && !pass->deblock)
 		c->skip_loop_filter = AVDISCARD_ALL;
@@ -545,21 +548,27 @@ std::string VideoBenchmark() {
 	Log("Bench: VMX IDCT self-test %s (%d differences from C)", failures ? "FAILED" : "passed", failures);
 	// Plain C and VMX on one thread (the third core, as 1 decoder thread runs it), then VMX on three slice threads (the
 	// third core and half the second), four (all of the second) and six (every hardware thread). The same checksum
-	// means the same pictures. Record with 4 decoder threads (4 slices) to see what the threads gain.
-	int threads[5] = { 1, 1, 3, 4, 6 };
-	int vmx[5] = { 0, 1, 1, 1, 1 };
-	bool deblock[5] = { true, true, true, true, true };
-	static const char* const names[5] = { "C", "VMX", "3 threads", "4 threads", "6 threads" };
+	// means the same pictures. With more slices than threads (a recording made since StreamSlices asks for two per
+	// thread), "batches of 4" decodes them four at a time as FFmpeg did, and the rest share every slice of a picture
+	// out as threads free up.
+	const int PASSES = 6;
+	int threads[PASSES] = { 1, 1, 4, 4, 5, 6 };
+	int vmx[PASSES] = { 0, 1, 1, 1, 1, 1 };
+	int contexts[PASSES] = { 0, 0, 0, (int)slicesMax, (int)slicesMax, (int)slicesMax };
+	bool deblock[PASSES] = { true, true, true, true, true, true };
+	static const char* const names[PASSES] = { "C", "VMX", "4 threads in batches of 4", "4 threads", "5 threads",
+		"6 threads" };
 	std::string summary = "ms per picture:";
 	int saved = ff_gfn_use_vmx;
-	for (int i = 0; i < 5; i++) {
+	for (int i = 0; i < PASSES; i++) {
 		BenchPass pass;
 		memset(&pass, 0, sizeof(pass));
 		pass.units = &units;
 		pass.threads = threads[i];
+		pass.contexts = contexts[i];
 		pass.deblock = deblock[i];
 		ff_gfn_use_vmx = vmx[i];
-		Log("Bench: %s%s", vmx[i] ? "VMX" : "plain C", deblock[i] ? "" : ", deblocking off");
+		Log("Bench: %s, %s%s", vmx[i] ? "VMX" : "plain C", names[i], deblock[i] ? "" : ", deblocking off");
 		HANDLE thread = CreateThread(nullptr, 256 * 1024, RunBenchPass, &pass, CREATE_SUSPENDED, nullptr);
 		XSetThreadProcessor(thread, threads[i] > 1 ? 1 : 4);
 		ResumeThread(thread);
@@ -574,7 +583,7 @@ std::string VideoBenchmark() {
 			pass.threads, pass.threads > 1 ? "s" : "", pass.pictures, pass.ms,
 			pass.pictures ? pass.ms / pass.pictures : 0, pass.pictures ? (pass.ms * 10 / pass.pictures) % 10 : 0,
 			pass.ms ? pass.pictures * 1000 / pass.ms : 0, pass.decodeMsMax, pass.checksum);
-		char part[40];
+		char part[64];
 		_snprintf(part, sizeof(part), "%s %s %u.%u", i ? "," : "", names[i],
 			pass.pictures ? pass.ms / pass.pictures : 0, pass.pictures ? (pass.ms * 10 / pass.pictures) % 10 : 0);
 		part[sizeof(part) - 1] = 0;
@@ -605,6 +614,7 @@ bool VideoStart(std::string& error, const Settings& settings) {
 	if (settings.decodeThreads >= 1 && settings.decodeThreads <= MAX_DECODE_THREADS)
 		decodeThreads = settings.decodeThreads;
 	context->thread_count = decodeThreads;
+	ff_gfn_slice_contexts = StreamSlices(settings);    // all of a picture's slices in one batch
 	// Slice threads deblock each slice on its own (CODEC_FLAG2_FAST below): the edges where slices meet aren't smoothed
 	context->thread_type = decodeThreads > 1 ? FF_THREAD_SLICE : 0;
 	context->flags2 |= CODEC_FLAG2_FAST;
