@@ -36,16 +36,18 @@ Settings SettingsLoad() {
 	Settings s;
 	// Before the settings screen these were files next to default.xex
 	std::string flag;
-	s.resolution = ReadFileString("game:\\hd.txt", flag) ? RES_720 : RES_544;
+	s.resolution = RES_720;    // sharper than 960x544, and four decoder threads keep up with it
 	s.deblocking = ReadFileString("game:\\fastdecode.txt", flag) ? DEBLOCK_OFF : DEBLOCK_AUTO;
 	s.record = ReadFileString("game:\\record.txt", flag);
 	s.decodeThreads = 4;    // the second and third cores: fastest, and leaves the first to drawing and sound
-	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 && atoi(flag.c_str()) <= 6)
+	if (ReadFileString("game:\\decodethreads.txt", flag) && atoi(flag.c_str()) >= 1 &&
+		atoi(flag.c_str()) <= MAX_DECODE_THREAD_CHOICE)
 		s.decodeThreads = atoi(flag.c_str());
 	s.maxKbps = 8000;
 	s.fps = 30;
 	s.checkUpdates = true;
 	s.detailedLog = false;    // off until someone needs it for a bug report
+	s.screenshots = true;
 	std::string text;
 	if (!ReadFileString(PATH, text))
 		return s;
@@ -67,11 +69,14 @@ Settings SettingsLoad() {
 	if (value == "60")
 		s.fps = 60;
 	value = Value(text, "decode_threads");
-	if (value.size() == 1 && value[0] >= '1' && value[0] <= '6')
+	if (value.size() == 1 && value[0] >= '1' && value[0] <= '0' + MAX_DECODE_THREAD_CHOICE)
 		s.decodeThreads = atoi(value.c_str());
 	value = Value(text, "record");
 	if (!value.empty())
 		s.record = value == "on";
+	value = Value(text, "screenshots");
+	if (!value.empty())
+		s.screenshots = value != "off";
 	value = Value(text, "update_check");
 	if (!value.empty())
 		s.checkUpdates = value != "off";
@@ -85,6 +90,7 @@ Settings SettingsLoad() {
 			s.maxKbps = kbps;
 #if !GFN_DEVELOPER_OPTIONS
 	s.record = false;
+	s.screenshots = false;
 #endif
 	return s;
 }
@@ -92,10 +98,10 @@ Settings SettingsLoad() {
 bool SettingsSave(const Settings& s) {
 	char text[256];
 	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\ndecode_threads=%d\r\n"
-		"record=%s\r\nupdate_check=%s\r\ndetailed_log=%s\r\n", s.resolution == RES_1080 ? "1920x1080" :
+		"record=%s\r\nscreenshots=%s\r\nupdate_check=%s\r\ndetailed_log=%s\r\n", s.resolution == RES_1080 ? "1920x1080" :
 		s.resolution == RES_720 ? "1280x720" : "960x544",
 		s.deblocking == DEBLOCK_OFF ? "off" : s.deblocking == DEBLOCK_ON ? "always" : "auto", s.fps,
-		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.checkUpdates ? "on" : "off",
+		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.screenshots ? "on" : "off", s.checkUpdates ? "on" : "off",
 		s.detailedLog ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
 	if (!WriteFileString(PATH, text))

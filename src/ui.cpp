@@ -101,10 +101,10 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING };
+	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING };
 const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
-	ROW_RECORD, ROW_BENCHMARK,
+	ROW_RECORD, ROW_BENCHMARK, ROW_SCREENSHOTS,
 #endif
 	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_SIGN_OUT };
 const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
@@ -117,7 +117,7 @@ int CategoryOf(SettingsRowId row) {
 }
 
 bool DeveloperRow(SettingsRowId row) {
-	return row == ROW_RECORD || row == ROW_BENCHMARK;
+	return row == ROW_RECORD || row == ROW_BENCHMARK || row == ROW_SCREENSHOTS;
 }
 
 // Animated values: they move toward their targets each frame
@@ -899,7 +899,7 @@ void DrawDetail() {
 
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
-		"Record next game", "Decoder benchmark", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging" };
+		"Record next game", "Decoder benchmark", "Screenshot button", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging" };
 	return names[row];
 }
 
@@ -915,6 +915,7 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_DEBLOCKING:
 		return settings.deblocking == DEBLOCK_AUTO ? "Auto" : settings.deblocking == DEBLOCK_ON ? "On" : "Off";
 	case ROW_RECORD: return settings.record ? "On" : "Off";
+	case ROW_SCREENSHOTS: return settings.screenshots ? "On" : "Off";
 	case ROW_BENCHMARK: return "Run";
 	case ROW_SIGN_OUT: return "Sign out";
 	case ROW_UPDATE_CHECK: return settings.checkUpdates ? "On" : "Off";
@@ -945,13 +946,13 @@ const char* RowNote(SettingsRowId row) {
 	};
 	switch (row) {
 	case ROW_RESOLUTION:
-		return settings.resolution == RES_1080 ? "Experimental: 2.25 times the pixels of 1280 \xC3\x97 720. The console "
+		return settings.resolution == RES_1080 ? "2.25 times the pixels of 1280 \xC3\x97 720. The console "
 				"can't decode it in time yet: expect stutter and input lag."
 			: settings.resolution == RES_720 ? "Sharper picture, but the console takes longer to decode each frame. Busy "
 				"scenes can stutter."
 			: "Smoother: 43% fewer pixels for the console to decode, scaled up by the GPU.";
 	case ROW_FPS:
-		return settings.fps == 60 ? "Experimental: the console can't decode 60 frames a second fast enough yet."
+		return settings.fps == 60 ? "The console can't decode 60 frames a second fast enough yet."
 			: "Recommended for Xbox 360.";
 	case ROW_BITRATE:
 		return "Higher looks sharper. Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
@@ -962,6 +963,8 @@ const char* RowNote(SettingsRowId row) {
 			: "Fastest decoding, but a blockier picture.";
 	case ROW_THREADS: return threadNotes[settings.decodeThreads - 1];
 	case ROW_RECORD: return "In a game, click both sticks to save 20 seconds of video for the decoder benchmark. Turns off once saved.";
+	case ROW_SCREENSHOTS: return "Clicking both sticks saves a screenshot in the screenshots folder. Saving one stalls the "
+		"picture for a few seconds.";
 	case ROW_BENCHMARK: return "Times the decoder on the recorded clip. Takes about a minute.";
 	case ROW_SIGN_OUT: return "Forget this console's GeForce NOW login. You'll sign in again with a code.";
 	case ROW_UPDATE_CHECK:
@@ -1008,9 +1011,9 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 		Shape(Box(x, y, w, 64, 0x00000000, 10).Outline(2, ACCENT));
 	Text(x + 24, y + 17, LABEL, RowName(row), row == ROW_SIGN_OUT ? DANGER : TEXT);
 	std::string value = RowValue(row);
-	if (row == ROW_RECORD || row == ROW_UPDATE_CHECK || row == ROW_LOGGING) {
-		Toggle(x + w - 88, y + 18, row == ROW_RECORD ? settings.record : row == ROW_LOGGING ? settings.detailedLog :
-			settings.checkUpdates);
+	if (row == ROW_RECORD || row == ROW_SCREENSHOTS || row == ROW_UPDATE_CHECK || row == ROW_LOGGING) {
+		Toggle(x + w - 88, y + 18, row == ROW_RECORD ? settings.record : row == ROW_SCREENSHOTS ? settings.screenshots :
+			row == ROW_LOGGING ? settings.detailedLog : settings.checkUpdates);
 	} else if (row == ROW_UPDATE) {
 		bool ready = settings.checkUpdates && UpdateInstallable();
 		TextRight(x + w - 24, y + 17, ready ? LABEL_BOLD : LABEL, value.c_str(), ready ? ACCENT : MUTED);
@@ -1080,7 +1083,16 @@ void DrawSettings() {
 			eyebrow[i] = (char)toupper((unsigned char)eyebrow[i]);
 		Text(px + 36, 356, CAPS, eyebrow.c_str(), ACCENT, 3);
 		Text(px + 36, 386, TITLE, RowValue(current).c_str(), current == ROW_SIGN_OUT ? DANGER : TEXT);
-		TextWrapped(px + 36, 460, pw - 72, LABEL, RowNote(current), MUTED, 32);
+		float noteY = 460;
+		if ((current == ROW_RESOLUTION && settings.resolution == RES_1080) || (current == ROW_FPS && settings.fps == 60)) {
+			// A red badge: 1080p and 60 fps play, but the console can't keep up with them yet
+			float bw = TextWidth(CAPS, "EXPERIMENTAL") + 12 * 2 + 36;
+			Rect(px + 36, 456, bw, 36, DANGER_BG, 18);
+			Shape(Box(px + 36, 456, bw, 36, 0, 18).Outline(2, DANGER));
+			Text(px + 54, 465, CAPS, "EXPERIMENTAL", DANGER, 2);
+			noteY = 512;
+		}
+		TextWrapped(px + 36, noteY, pw - 72, LABEL, RowNote(current), MUTED, 32);
 		const char* tip = RowTip(current);
 		if (tip) {
 			Rect(px + 36, 840, pw - 72, 52, ACCENT_BG, 10);
@@ -1644,7 +1656,7 @@ void SettingsInput(WORD pressed) {
 	}
 	SettingsRowId row = SETTINGS_ROW_IDS[settingsRow];
 	int step = (pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : (pressed & XINPUT_GAMEPAD_DPAD_LEFT) ? -1 : 0;
-	if ((pressed & XINPUT_GAMEPAD_A) && row < ROW_BENCHMARK)
+	if ((pressed & XINPUT_GAMEPAD_A) && (row < ROW_BENCHMARK || row == ROW_SCREENSHOTS))
 		step = 1;
 	if (step) {
 		switch (row) {
@@ -1668,8 +1680,12 @@ void SettingsInput(WORD pressed) {
 			settings.deblocking = order[(at + step + 3) % 3];
 			break;
 		}
-		case ROW_THREADS: settings.decodeThreads = (settings.decodeThreads - 1 + step + 6) % 6 + 1; break;
+		case ROW_THREADS:
+			settings.decodeThreads = (settings.decodeThreads - 1 + step + MAX_DECODE_THREAD_CHOICE) %
+				MAX_DECODE_THREAD_CHOICE + 1;
+			break;
 		case ROW_RECORD: settings.record = !settings.record; break;
+		case ROW_SCREENSHOTS: settings.screenshots = !settings.screenshots; break;
 		default: break;
 		}
 	}
@@ -2119,7 +2135,9 @@ void UiFrame() {
 
 void UiScreenshot() {
 #if GFN_DEVELOPER_OPTIONS
-	screenshotWanted = true;
+	// Read when it's pressed: the setting can change in Settings, and a click is rare
+	if (SettingsLoad().screenshots)
+		screenshotWanted = true;
 #endif
 }
 

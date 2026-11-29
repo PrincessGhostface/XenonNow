@@ -16,14 +16,23 @@ enum Deblocking { DEBLOCK_OFF, DEBLOCK_ON, DEBLOCK_AUTO };
 enum Resolution { RES_544, RES_720, RES_1080, RESOLUTION_COUNT };
 extern const int RESOLUTION_WIDTH[RESOLUTION_COUNT], RESOLUTION_HEIGHT[RESOLUTION_COUNT];
 
+// Decoder threads Settings offers: 5 and 6 share the first core with drawing and sound and aren't faster, so only
+// developer builds offer them (for the benchmark)
+#if GFN_DEVELOPER_OPTIONS
+#define MAX_DECODE_THREAD_CHOICE 6
+#else
+#define MAX_DECODE_THREAD_CHOICE 4
+#endif
+
 // Stream settings, kept in game:\settings.txt as name=value lines
 struct Settings {
 	int resolution;     // a Resolution
 	int deblocking;     // a Deblocking value
 	int fps;            // 30, or 60 (the console can't decode 60 fps fast enough yet)
 	int maxKbps;        // the most bandwidth the stream may use
-	int decodeThreads;  // FFmpeg slice threads, 1-6, and as many slices per picture asked of GeForce NOW
-	bool record;        // developer option: keep the first 20 s of the next game's video in game:\record.avc
+	int decodeThreads;  // FFmpeg slice threads, 1 to MAX_DECODE_THREAD_CHOICE (StreamSlices: slices per picture)
+	bool record;        // developer option: both sticks in a game save 20 s of video in game:\record.avc
+	bool screenshots;   // developer option: both sticks save a screenshot in game:\screenshots
 	bool checkUpdates;  // look for a newer release on GitHub at startup (updates still only install when chosen)
 	bool detailedLog;   // network, decoder and input stats in the log every 5 seconds while streaming
 };

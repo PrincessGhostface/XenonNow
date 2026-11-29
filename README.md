@@ -99,9 +99,9 @@ A release attaches the zip and the bare `XenonNow.xex`: in-app updates download 
 SHA-256 GitHub lists and swap it in as `default.xex`, keeping the old one as `default.xex.old`. Set
 `XENONNOW_VERSION` in `src/update.h` to the release tag first.
 
-Developer options are behind `GFN_DEVELOPER_OPTIONS` in `src/settings.h`. With it on, Settings gets Record next game
-and a decoder benchmark, and pressing both sticks saves a screenshot to `screenshots\` next to the XEX. Release
-builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
+Developer options are behind `GFN_DEVELOPER_OPTIONS` in `src/settings.h`. With it on, Settings gets Record next game,
+a decoder benchmark, 5 and 6 decoder threads, and a Screenshot button switch: pressing both sticks saves a screenshot
+to `screenshots\` next to the XEX. Release builds turn it off: `set CL=/DGFN_DEVELOPER_OPTIONS=0` before `build.cmd`.
 
 ## How it works
 
