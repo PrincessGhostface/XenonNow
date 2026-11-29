@@ -4,7 +4,7 @@
 #include <string>
 
 // What the controller does during a stream: the game's gamepad (the default), a mouse cursor, or an on-screen
-// keyboard. Back + Start opens a menu over the stream to switch between them or exit the game.
+// keyboard. Back + Start opens a menu over the stream to switch between them, leave the game running or exit it.
 
 // Sends one input packet, returns false if it couldn't
 typedef bool (*InputSend)(void* context, const std::string& packet);
@@ -19,7 +19,7 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 // For drawing, render thread
 const int KEYBOARD_ROWS = 6, KEYBOARD_COLUMNS = 12;
 const int KEYBOARD_SPECIAL_ROW = 4;    // Shift, Space, Enter, arrows...; Insert, End, Page Up/Down and F keys below it
-const int MENU_ROWS = 4;
+const int MENU_ROWS = 5;    // back to game, mouse, keyboard, leave game running, exit game
 struct OverlayView {
 	bool menu;              // the Back + Start menu is open
 	int menuRow;

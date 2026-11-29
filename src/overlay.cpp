@@ -244,6 +244,11 @@ void OverlayHandle(const XINPUT_GAMEPAD& pad, const InputEncoder& encoder, Input
 				v.keyRow = 1;
 				v.keyColumn = 0;
 			} else if (v.menuRow == 3) {
+				// Back to the games without ending the session: Continue playing resumes it, here or elsewhere
+				Log("Overlay: leave the game running");
+				g_leaveRunning = true;
+				g_quitRequested = true;
+			} else if (v.menuRow == 4) {
 				v.confirmExit = true;
 				v.confirmRow = 0;
 			}
@@ -342,7 +347,8 @@ const char* OverlayMenuLabel(int row, const OverlayView& v) {
 	switch (row) {
 	case 1: return "Mouse cursor";
 	case 2: return "Keyboard";
-	case 3: return "Exit game";
+	case 3: return "Leave game running";
+	case 4: return "Exit game";
 	default: return "Back to game";
 	}
 }

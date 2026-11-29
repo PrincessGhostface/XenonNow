@@ -35,7 +35,11 @@ enum MenuAction {
 struct MenuResult {
 	MenuAction action;
 	std::string appId, title;
+	bool resume;      // MENU_PLAY: pick up the session left running (UiSetRunning) instead of starting one
 };
+// The game left running in the cloud (its appId, empty if none), before UiChooseGame: it goes first on Home and its page
+// offers RESUME
+void UiSetRunning(const std::string& appId);
 MenuResult UiChooseGame(const std::vector<Game>* library, const std::vector<Game>* all, bool allLoaded);
 // Render thread: whether the menu has the controller, and the first connected controller's state each frame
 bool UiMenuActive();

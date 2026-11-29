@@ -79,6 +79,13 @@ bool detailOnStore;                 // right of PLAY: the dropdown has the focus
 bool detailListOpen;                // its list is open
 size_t detailListRow;               // the focused store in the list
 
+// The game left running in the cloud (UiSetRunning): first on Home, RESUME on its page
+std::string runningAppId;
+Game runningGame;                   // from the lists, its running store first; set in UiChooseGame
+bool haveRunningGame;
+bool detailConfirmEnd;              // "End <running game>?" after PLAY on another game
+int detailConfirmRow;               // 0 cancel, 1 end it and play
+
 // Library and All games: a grid of the games matching the search
 const int COLUMNS = 5;
 const int TILE_PICTURE = 330;        // the tile pictures' width: about the tile's at 1080p
@@ -135,7 +142,7 @@ struct Anim {
 	void Jump(float v) { value = v; set = true; }
 };
 Anim sharpFade, tabX, tabW, gridScroll, ringX, ringY, ringAlpha, homeScroll[HOME_ROWS], homeY, contentFade, detailFade, detailScroll,
-	quitFade, updateFade, keyboardSlide, categoryY, keyX, keyY;
+	quitFade, updateFade, keyboardSlide, categoryY, keyX, keyY, endFade;
 
 // Held buttons repeat after REPEAT_DELAY_MS, every REPEAT_MS. The triggers page through the game list.
 const DWORD REPEAT_DELAY_MS = 400, REPEAT_MS = 70;
@@ -410,6 +417,18 @@ void TileArt(const Game& game, float x, float y, float w, float h, float radius)
 	}
 }
 
+// Whether the game is the one left running in the cloud, on any of its stores
+bool IsRunning(const Game& game) {
+	if (runningAppId.empty())
+		return false;
+	if (game.appId == runningAppId)
+		return true;
+	for (size_t s = 0; s < game.stores.size(); s++)
+		if (game.stores[s].appId == runningAppId)
+			return true;
+	return false;
+}
+
 void Tile(const Game& game, float x, float y) {
 	if (y > 1080 || y + TILE_H < 0 || x > 1920 || x + TILE_W < 0) {
 		// Close to the screen: fetch the picture now, so it's there when it scrolls in
@@ -425,6 +444,11 @@ void Tile(const Game& game, float x, float y) {
 		float w = TextWidth(CHIP, chip.c_str()) + 24;
 		Rect(x + TILE_W - 14 - w, y + 14, w, 26, 0x8C000000, 13);
 		TextMiddle(x + TILE_W - 14 - w, y + 27, w, CHIP, chip.c_str(), TEXT);
+	}
+	if (IsRunning(game)) {
+		float w = TextWidth(CHIP, "RUNNING") + 24;
+		Rect(x + 14, y + 14, w, 26, ACCENT, 13);
+		TextMiddle(x + 14, y + 27, w, CHIP, "RUNNING", ON_ACCENT);
 	}
 }
 
@@ -655,8 +679,10 @@ bool InGenre(const Game& game, const HomeGenre& genre) {
 int HomeRow(int row, const Game** out) {
 	int n = 0;
 	if (row == 0 && lists[0]) {
+		if (haveRunningGame)
+			out[n++] = &runningGame;
 		for (size_t g = 0; g < lists[0]->size() && n < HOME_MAX; g++)
-			if (!(*lists[0])[g].lastPlayed.empty())
+			if (!(*lists[0])[g].lastPlayed.empty() && !IsRunning((*lists[0])[g]))
 				out[n++] = &(*lists[0])[g];
 	} else if (row == 1 && lists[1]) {
 		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
@@ -846,7 +872,9 @@ void DrawDetail() {
 	float fullBottom = bodyTop + lines.size() * 34.0f;
 	detailScroll.To(detailExpanded && fullBottom > 980 ? fullBottom - 980 : 0, 12);
 	float y = base - detailScroll.value;
-	Text(96, y, CAPS, game.lastPlayed.empty() ? "READY TO PLAY" : "RECENTLY PLAYED", ACCENT, 3);
+	bool resumes = !runningAppId.empty() && game.appId == runningAppId;
+	Text(96, y, CAPS, resumes ? "RUNNING IN THE CLOUD" : game.lastPlayed.empty() ? "READY TO PLAY" : "RECENTLY PLAYED",
+		ACCENT, 3);
 	Font big = TextWidth(HERO, game.title.c_str()) <= 1300 ? HERO : H1;
 	Text(96, y + 30, big, Fit(big, game.title, 1300).c_str(), TEXT);
 	bool choice = game.stores.size() > 1;
@@ -865,7 +893,13 @@ void DrawDetail() {
 	float by = y + 200;
 	Shape(Box(92, by - 4, 228, 72, Alpha(ACCENT, 0.45f), 12).Soft(26));
 	Rect(96, by, 220, 64, ACCENT, 8);
-	TextMiddle(96, by + 32, 220, BUTTON, "PLAY", ON_ACCENT, 2);
+	TextMiddle(96, by + 32, 220, BUTTON, resumes ? "RESUME" : "PLAY", ON_ACCENT, 2);
+	// GeForce NOW runs one game at a time
+	if (!resumes && haveRunningGame && !detailListOpen) {
+		std::string note = Fit(SMALL, "Playing this ends " + runningGame.title + ", which is still running in the cloud.",
+			1100);
+		Text(100, by + 86, SMALL, note.c_str(), MUTED);
+	}
 	float ty = bodyTop - detailScroll.value;
 	for (size_t i = 0; i < shown; i++) {
 		std::string line = lines[i];
@@ -879,12 +913,15 @@ void DrawDetail() {
 	// Over the description: the store list opens down across it
 	if (choice)
 		DrawStoreChoice(game, by);
-	static const char* const hints[] = { "A", "Play", "B", "Back" };
-	static const char* const more[] = { "A", "Play", "B", "Back", "\xE2\x86\x93", "More" };
-	static const char* const less[] = { "A", "Play", "B", "Back", "\xE2\x86\x91", "Less" };
+	const char* play = resumes ? "Resume" : "Play";
+	const char* const hints[] = { "A", play, "B", "Back" };
+	const char* const more[] = { "A", play, "B", "Back", "\xE2\x86\x93", "More" };
+	const char* const less[] = { "A", play, "B", "Back", "\xE2\x86\x91", "Less" };
 	static const char* const storeHints[] = { "A", "Change store", "B", "Back", "\xE2\x86\x93", "More" };
 	static const char* const listHints[] = { "A", "Choose", "B", "Close" };
-	if (detailListOpen)
+	if (detailConfirmEnd)
+		;    // the question below has its own
+	else if (detailListOpen)
 		HintBar(listHints, 2);
 	else if (detailOnStore)
 		HintBar(storeHints, lines.size() > 3 && !detailExpanded ? 3 : 2);
@@ -893,6 +930,18 @@ void DrawDetail() {
 	else
 		HintBar(hints, 2);
 	SetOpacity(1);
+	// PLAY on another game while one is left running: GeForce NOW runs one at a time
+	endFade.To(detailConfirmEnd ? 1.0f : 0.0f, 16);
+	if (endFade.value > 0.01f && haveRunningGame) {
+		std::string title = "End " + Fit(TITLE, runningGame.title, 440) + "?";
+		std::string body = "It's still running in the cloud. GeForce NOW plays one game at a time, so starting " +
+			Fit(LABEL, game.title, 300) + " ends it. Progress it hasn't saved will be lost.";
+		Dialog(title.c_str(), body.c_str(), "Cancel", "End and play", detailConfirmRow, endFade.value, true);
+		static const char* const confirmHints[] = { "A", "Choose", "B", "Cancel" };
+		SetOpacity(endFade.value);
+		HintBar(confirmHints, 2);
+		SetOpacity(1);
+	}
 }
 
 // ---- Settings ----
@@ -1356,14 +1405,15 @@ void DrawMenu(const OverlayView& view) {
 	playing[sizeof(playing) - 1] = 0;
 	Text(dx + 74, 206, BODY, playing, MUTED);
 	static const char* const notes[MENU_ROWS] = { "Close this menu", "Left stick moves, A/B/X click",
-		"Type with the on-screen keyboard", "End the session and return to your games" };
+		"Type with the on-screen keyboard", "Resume later, here or on another device",
+		"End the session and return to your games" };
 	menuRowY.To(290 + view.menuRow * 110.0f, 22);
 	Shape(Box(dx + 48, menuRowY.value, 464, 92, SURFACE2, 12).Outline(2, ACCENT));
 	for (int row = 0; row < MENU_ROWS; row++) {
 		float y = 290 + row * 110.0f;
 		bool on = row == view.menuRow;
-		Text(dx + 80, y + 18, LABEL_BOLD, OverlayMenuLabel(row, view), row == 3 ? DANGER : TEXT);
-		Text(dx + 80, y + 54, SMALL, notes[row], on && row != 3 ? ACCENT : MUTED);
+		Text(dx + 80, y + 18, LABEL_BOLD, OverlayMenuLabel(row, view), row == 4 ? DANGER : TEXT);
+		Text(dx + 80, y + 54, SMALL, notes[row], on && row != 4 ? ACCENT : MUTED);
 		if (row == 1)
 			Toggle(dx + 432, y + 32, view.cursor);
 	}
@@ -1553,18 +1603,21 @@ void FinishMenu(MenuAction action) {
 	if (action == MENU_PLAY) {
 		menuResult.appId = detailGame.appId;
 		menuResult.title = detailGame.title;
+		menuResult.resume = !runningAppId.empty() && detailGame.appId == runningAppId;
 	}
 	menuActive = false;
 	SetEvent(menuDone);
 }
 
 void OpenDetail(const Game& game) {
-	detailGame = game;
+	// The running game's page opens on the store it runs from, from any row
+	detailGame = haveRunningGame && IsRunning(game) ? runningGame : game;
 	focus = FOCUS_DETAIL;
 	detailExpanded = false;
 	detailStore = 0;
 	detailOnStore = detailListOpen = false;
 	detailListRow = 0;
+	detailConfirmEnd = false;
 	detailFade.Jump(0);
 	detailScroll.Jump(0);
 	// Already sharp when the picture came early
@@ -1859,6 +1912,18 @@ void BrowseInput(WORD pressed) {
 	}
 	if (focus == FOCUS_DETAIL) {
 		size_t stores = detailGame.stores.size();
+		if (detailConfirmEnd) {
+			if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
+				detailConfirmRow ^= 1;
+			if (pressed & XINPUT_GAMEPAD_A) {
+				detailConfirmEnd = false;
+				if (detailConfirmRow == 1)
+					FinishMenu(MENU_PLAY);
+			} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+				detailConfirmEnd = false;
+			}
+			return;
+		}
 		if (detailListOpen) {
 			if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && detailListRow > 0) {
 				detailListRow--;
@@ -1883,7 +1948,13 @@ void BrowseInput(WORD pressed) {
 			detailListOpen = true;
 			detailListRow = detailStore;
 		} else if (pressed & XINPUT_GAMEPAD_A) {
-			FinishMenu(MENU_PLAY);
+			// Another game while one is left running asks first: starting it ends that one
+			if (haveRunningGame && detailGame.appId != runningAppId) {
+				detailConfirmEnd = true;
+				detailConfirmRow = 0;
+			} else {
+				FinishMenu(MENU_PLAY);
+			}
 		} else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
 			detailExpanded = true;
 		} else if (pressed & XINPUT_GAMEPAD_DPAD_UP) {
@@ -2148,6 +2219,10 @@ void UiSetStatus(const char* text) {
 	LeaveCriticalSection(&stateLock);
 }
 
+void UiSetRunning(const std::string& appId) {
+	runningAppId = appId;    // read by the render thread only while the menu runs, after this
+}
+
 void UiSetPlaying(const char* title) {
 	EnterCriticalSection(&stateLock);
 	strncpy(playingTitle, title, sizeof(playingTitle) - 1);
@@ -2192,6 +2267,42 @@ MenuResult UiChooseGame(const std::vector<Game>* library, const std::vector<Game
 	lists[1] = all;
 	allLoaded = loaded;
 	MenuResult result;
+	result.resume = false;
+	// The running game from the lists, its running store first, so PLAY resumes that one
+	haveRunningGame = false;
+	for (int l = 0; l < 2 && !haveRunningGame && !runningAppId.empty(); l++)
+		for (size_t g = 0; lists[l] && g < lists[l]->size() && !haveRunningGame; g++)
+			if (IsRunning((*lists[l])[g])) {
+				runningGame = (*lists[l])[g];
+				haveRunningGame = true;
+			}
+	if (!runningAppId.empty() && !haveRunningGame) {
+		// Not in the lists (a light catalog, or a game the catalog left out): a plain tile still resumes it
+		runningGame = Game();
+		runningGame.title = "Your game";
+		haveRunningGame = true;
+	}
+	if (haveRunningGame) {
+		runningGame.appId = runningAppId;
+		for (size_t s = 0; s < runningGame.stores.size(); s++)
+			if (runningGame.stores[s].appId == runningAppId) {
+				GameStore store = runningGame.stores[s];
+				runningGame.stores.erase(runningGame.stores.begin() + s);
+				runningGame.stores.insert(runningGame.stores.begin(), store);
+				break;
+			}
+		if (!runningGame.stores.empty())
+			runningGame.store = runningGame.stores[0].store;
+	}
+	// Home opens on it, once: this comes back after the All games tab loads
+	static bool openedOnRunning;
+	if (haveRunningGame && !openedOnRunning) {
+		openedOnRunning = true;
+		tab = TAB_HOME;
+		focus = FOCUS_CONTENT;
+		homeRow = 0;
+		homeColumn[0] = 0;
+	}
 	// An empty library opens on all games
 	if (tab == TAB_LIBRARY && library && library->empty()) {
 		tab = TAB_ALL;

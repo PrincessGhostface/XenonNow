@@ -479,7 +479,9 @@ std::vector<std::string> CloudMatchHeaders(const Tokens& t, const std::string& c
 	return h;
 }
 
-std::string SessionBody(const std::string& appId, int width, int height, int fps) {
+// appLaunchMode 2 is GeForce NOW's gamepad-friendly console mode (as OpenNOW-Switch sends it): games and launchers
+// open their controller experience, Steam its Big Picture mode
+std::string SessionRequestData(const std::string& appId, int width, int height, int fps) {
 	char resolution[96], monitor[256];
 	_snprintf(resolution, sizeof(resolution), "{\"horizontalPixels\": %d, \"verticalPixels\": %d}", width, height);
 	resolution[sizeof(resolution) - 1] = 0;
@@ -487,7 +489,7 @@ std::string SessionBody(const std::string& appId, int width, int height, int fps
 		"\"heightInPixels\":%d,\"framesPerSecond\":%d,\"sdrHdrMode\":0,\"displayData\":{},\"hdr10PlusGamingData\":null,\"dpi\":0}",
 		width, height, fps);
 	monitor[sizeof(monitor) - 1] = 0;
-	return std::string("{\"sessionRequestData\":{\"appId\":") + JsonQuote(appId) +
+	return std::string("{\"appId\":") + JsonQuote(appId) +
 		",\"internalTitle\":null,\"availableSupportedControllers\":[],\"networkTestSessionId\":null,\"parentSessionId\":null,"
 		"\"clientIdentification\":\"GFN-PC\",\"deviceHashId\":" + JsonQuote(DeviceId()) +
 		",\"clientVersion\":\"30.0\",\"sdkVersion\":\"1.0\",\"streamerVersion\":1,\"clientPlatformName\":\"browser\","
@@ -498,11 +500,15 @@ std::string SessionBody(const std::string& appId, int width, int height, int fps
 		"{\"key\":\"clientPhysicalResolution\",\"value\":" + JsonQuote(resolution) + "},"
 		"{\"key\":\"surroundAudioInfo\",\"value\":\"2\"}],"
 		"\"sdrHdrMode\":0,\"clientDisplayHdrCapabilities\":null,\"surroundAudioInfo\":0,\"remoteControllersBitmap\":0,"
-		"\"clientTimezoneOffset\":0,\"enhancedStreamMode\":1,\"appLaunchMode\":1,\"secureRTSPSupported\":false,"
+		"\"clientTimezoneOffset\":0,\"enhancedStreamMode\":1,\"appLaunchMode\":2,\"secureRTSPSupported\":false,"
 		"\"partnerCustomData\":\"\",\"accountLinked\":true,\"enablePersistingInGameSettings\":false,\"userAge\":26,"
 		"\"requestedStreamingFeatures\":{\"reflex\":false,\"bitDepth\":0,\"cloudGsync\":false,\"enabledL4S\":false,"
 		"\"supportedHidDevices\":0,\"profile\":0,\"fallbackToLogicalResolution\":false,\"chromaFormat\":0,"
-		"\"prefilterMode\":1,\"prefilterSharpness\":50,\"prefilterNoiseReduction\":0,\"hudStreamingMode\":0}}}";
+		"\"prefilterMode\":1,\"prefilterSharpness\":50,\"prefilterNoiseReduction\":0,\"hudStreamingMode\":0}}";
+}
+
+std::string SessionBody(const std::string& appId, int width, int height, int fps) {
+	return "{\"sessionRequestData\":" + SessionRequestData(appId, width, height, fps) + "}";
 }
 
 std::string StatusText(const Json* reply) {
@@ -545,10 +551,10 @@ void AnswerQueueAds(const Tokens& t, const std::string& sessionId, const std::st
 	}
 }
 
-void EndSession(const Tokens& t, const std::string& sessionId, const std::string& clientId) {
+void EndSession(const Tokens& t, const std::string& base, const std::string& sessionId, const std::string& clientId) {
 	HttpResponse response;
 	std::string error;
-	if (!HttpRequest("DELETE", SessionBase(t) + "/v2/session/" + sessionId, CloudMatchHeaders(t, clientId), "",
+	if (!HttpRequest("DELETE", base + "/v2/session/" + sessionId, CloudMatchHeaders(t, clientId), "",
 		nullptr, response, error)) {
 		Log("Ending the session failed: %s", error.c_str());
 		return;
@@ -556,6 +562,132 @@ void EndSession(const Tokens& t, const std::string& sessionId, const std::string
 	Json* reply = JsonParse(response.body);
 	Log("Session ended: HTTP %d %s", response.status, StatusText(reply).c_str());
 	JsonFree(reply);
+}
+
+// A session still running in the cloud: left running from the in-game menu, a dropped stream, or started on another
+// device (a PC, a phone). GeForce NOW keeps it a while, and any device signed in to the account can pick it up.
+struct CloudSession {
+	std::string id, appId;
+	std::string base;     // its zone's CloudMatch, where it's resumed and ended
+	int status;           // 1 setting up, 2 ready, 3 streaming, 4-5 paused, 6 resuming
+	int width, height, fps;
+};
+
+// The session this console left running, so it's found again even when GET /v2/session doesn't list it (after another
+// device picked it up): its id, its zone's CloudMatch and its appId, a line each
+const char* const RUNNING_PATH = "game:\\running.txt";
+
+void RememberSession(const std::string& id, const std::string& base, const std::string& appId) {
+	WriteFileString(RUNNING_PATH, id + "\n" + base + "\n" + appId + "\n");
+}
+
+void ForgetSession() {
+	DeleteFileA(RUNNING_PATH);
+}
+
+// Fills out from a session object of a CloudMatch reply; false unless it can still be picked up (1-6; 7 is finished)
+bool ReadSession(const Json* s, const std::string& base, CloudSession& out) {
+	int status = (int)JsonNumber(s, "status");
+	std::string id = JsonString(s, "sessionId");
+	std::string appId = JsonString(JsonGet(s, "sessionRequestData"), "appId");
+	std::string host = JsonString(JsonGet(s, "sessionControlInfo"), "ip");
+	Log("Running sessions: %.8s app %s status %d on %s", id.c_str(), appId.c_str(), status,
+		host.empty() ? "?" : host.c_str());
+	if (status < 1 || status > 6 || id.empty() || appId.empty())
+		return false;
+	out.id = id;
+	out.appId = appId;
+	out.status = status;
+	out.base = host.empty() ? base : "https://" + host;
+	out.width = out.height = out.fps = 0;
+	Json* monitors = JsonGet(s, "monitorSettings");
+	if (!monitors || !monitors->child)
+		monitors = JsonGet(JsonGet(s, "sessionRequestData"), "clientRequestMonitorSettings");
+	if (monitors && monitors->child) {
+		out.width = (int)JsonNumber(monitors->child, "widthInPixels");
+		out.height = (int)JsonNumber(monitors->child, "heightInPixels");
+		out.fps = (int)JsonNumber(monitors->child, "framesPerSecond");
+	}
+	return true;
+}
+
+// The session this console left running, asked for by id on its own zone
+bool FindRememberedSession(const Tokens& t, const std::string& clientId, CloudSession& out) {
+	std::string text;
+	if (!ReadFileString(RUNNING_PATH, text))
+		return false;
+	size_t a = text.find('\n'), b = a == std::string::npos ? a : text.find('\n', a + 1);
+	if (b == std::string::npos)
+		return false;
+	std::string id = text.substr(0, a), base = text.substr(a + 1, b - a - 1);
+	HttpResponse response;
+	std::string error;
+	if (!HttpRequest("GET", base + "/v2/session/" + id, CloudMatchHeaders(t, clientId), "", nullptr, response, error)) {
+		Log("Running sessions: asking for %.8s failed: %s", id.c_str(), error.c_str());
+		return false;
+	}
+	Json* reply = JsonParse(response.body);
+	Json* session = JsonGet(reply, "session");
+	Log("Running sessions: the one left running, %.8s: HTTP %d %s", id.c_str(), response.status,
+		StatusText(reply).c_str());
+	bool found = session && JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") == 1 &&
+		ReadSession(session, base, out);
+	JsonFree(reply);
+	// Over (or never answered as running): no use asking again next time
+	if (!found && response.status < 500)
+		ForgetSession();
+	return found;
+}
+
+// The account's running session from GET /v2/session, or the one this console left running
+bool FindRunningSession(const Tokens& t, const std::string& clientId, CloudSession& out) {
+	HttpResponse response;
+	std::string error;
+	if (!HttpRequest("GET", SessionBase(t) + "/v2/session", CloudMatchHeaders(t, clientId), "", nullptr, response,
+		error)) {
+		Log("Running sessions: the request failed: %s", error.c_str());
+		return false;
+	}
+	Json* reply = JsonParse(response.body);
+	Json* sessions = JsonGet(reply, "sessions");
+	bool found = false;
+	for (Json* s = sessions ? sessions->child : nullptr; s; s = s->next) {
+		CloudSession candidate;
+		if (ReadSession(s, SessionBase(t), candidate) && !found) {
+			out = candidate;
+			found = true;
+		}
+	}
+	if (!sessions)
+		Log("Running sessions: HTTP %d %s", response.status, StatusText(reply).c_str());
+	else if (!found)
+		Log("Running sessions: none listed: %.300s", response.body.c_str());
+	JsonFree(reply);
+	return found || FindRememberedSession(t, clientId, out);
+}
+
+// Claims a running session for this console, as OpenNOW does: a PUT with action 2, "RESUME". A session still setting
+// up (1) or already resuming (6) only needs polling.
+bool ResumeSession(const Tokens& t, const CloudSession& s, const std::string& clientId, std::string& reason) {
+	if (s.status == 1 || s.status == 6)
+		return true;
+	std::string body = "{\"action\":2,\"data\":\"RESUME\",\"sessionRequestData\":" +
+		SessionRequestData(s.appId, s.width, s.height, s.fps ? s.fps : 30) + ",\"metaData\":null,\"adUpdates\":null}";
+	HttpResponse response;
+	std::string error;
+	if (!HttpRequest("PUT", s.base + "/v2/session/" + s.id + "?keyboardLayout=us&languageCode=en_US",
+		CloudMatchHeaders(t, clientId), body, "application/json", response, error)) {
+		Log("Resume: the request failed: %s", error.c_str());
+		reason = error;
+		return false;
+	}
+	Json* reply = JsonParse(response.body);
+	int code = (int)JsonNumber(JsonGet(reply, "requestStatus"), "statusCode");
+	Log("Resume: HTTP %d %s", response.status, StatusText(reply).c_str());
+	reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
+	JsonFree(reply);
+	// 34 is SESSION_NOT_PAUSED: nothing to wake, the session is ready to connect to
+	return code == 1 || code == 34;
 }
 
 // host, port and path of the NVST WebSocket, following OpenNOW's buildSignalingUrl
@@ -798,6 +930,10 @@ struct LoopPeaks {
 };
 LoopPeaks loopPeaks;
 
+// The stream stopped sending video while connected: usually another device picked the game up
+bool streamWentSilent;
+const DWORD SILENT_MS = 10000;
+
 void LogMediaStats(Media* media, DWORD since) {
 	const MediaStats& st = MediaGetStats(media);
 	DWORD seconds = (Ms() - since) / 1000;
@@ -953,7 +1089,9 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 	UiSetStatus("Connecting the stream");
 	StartSignalingThread(sig);
 
-	DWORD start = Ms(), connectedAt = 0, lastStats = Ms();
+	DWORD start = Ms(), connectedAt = 0, lastStats = Ms(), lastVideoAt = Ms();
+	unsigned int lastVideoPackets = 0;
+	streamWentSilent = false;
 	size_t candidatesSeen = 0;
 	bool ok = true;
 	memset(&loopPeaks, 0, sizeof(loopPeaks));
@@ -1005,6 +1143,17 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		}
 		if (Ms() - outside > loopPeaks.outsideMs)
 			loopPeaks.outsideMs = Ms() - outside;
+		// GeForce NOW sends pictures all the time, even of a still screen: none for a while means the game went
+		// elsewhere (another device resumed it), and the stream would only freeze
+		unsigned int videoPackets = MediaGetStats(media).videoPackets;
+		if (videoPackets != lastVideoPackets) {
+			lastVideoPackets = videoPackets;
+			lastVideoAt = Ms();
+		} else if (connectedAt && lastVideoPackets && Ms() - lastVideoAt > SILENT_MS) {
+			Log("Media: no video for %u s, the game may have moved to another device", SILENT_MS / 1000);
+			streamWentSilent = true;
+			break;
+		}
 		if (!connectedAt && Ms() - start > 45000) {
 			Log("Media: no connection after 45 s");
 			ok = false;
@@ -1075,6 +1224,11 @@ void GfnRun() {
 		allLoaded = true;
 	else
 		Log("Catalog: all games didn't load: %s", error.c_str());
+	// A game still running in the cloud goes first on Home, to pick up where it was left
+	std::string clientId = NewUuid();
+	CloudSession running;
+	bool haveRunning = FindRunningSession(tokens, clientId, running);
+	UiSetRunning(haveRunning ? running.appId : std::string());
 	MenuResult choice;
 	while (true) {
 		UiSetStatus("Choose a game");
@@ -1127,49 +1281,80 @@ void GfnRun() {
 	// From here on the game list comes back by restarting the app, for a clean decoder and network state
 	g_relaunch = true;
 
-	std::string clientId = NewUuid();
 	ApplySettings();
-	Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
-		streamWidth, streamHeight, settings.fps, settings.maxKbps);
+	bool resume = haveRunning && choice.resume && running.appId == appId;
+	// GeForce NOW runs one session at a time: another game ends the one left running first
+	if (haveRunning && !resume) {
+		Log("Ending the session left running (app %s) for the new game", running.appId.c_str());
+		UiSetStatus("Ending the game left running");
+		EndSession(tokens, running.base, running.id, clientId);
+		ForgetSession();
+	}
 	char starting[160];
-	_snprintf(starting, sizeof(starting), "Starting %s", choice.title.c_str());
+	_snprintf(starting, sizeof(starting), "%s %s", resume ? "Resuming" : "Starting", choice.title.c_str());
 	starting[sizeof(starting) - 1] = 0;
 	UiSetStatus(starting);
 	UiSetPlaying(choice.title.c_str());
 	HttpResponse response;
-	std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
-	if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
-		SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
-		Log("Session request failed: %s", error.c_str());
-		return UiSetStatus("The session request failed, see the log. Press A for the game list.");
-	}
-	Json* reply = JsonParse(response.body);
-	std::string sessionId = JsonString(JsonGet(reply, "session"), "sessionId");
-	if (response.status != 200 || JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") != 1 || sessionId.empty()) {
-		Log("Session refused: HTTP %d %s", response.status, StatusText(reply).c_str());
-		// The reason on screen too: players can't see the log. A game from All games that isn't in the library is
-		// the usual cause.
-		std::string reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
-		JsonFree(reply);
-		bool owned = false;
-		for (size_t g = 0; g < library.size() && !owned; g++) {
-			owned = library[g].appId == appId;
-			for (size_t s = 0; s < library[g].stores.size() && !owned; s++)
-				owned = library[g].stores[s].owned && library[g].stores[s].appId == appId;
+	Json* reply = nullptr;
+	std::string sessionId, base = SessionBase(tokens);
+	if (resume) {
+		// The stream comes at the size and frame rate the session was started with, maybe on another device
+		if (running.width > 0 && running.height > 0) {
+			streamWidth = running.width;
+			streamHeight = running.height;
 		}
-		if (reason.find("LIMITED_MODE") != std::string::npos)
-			return UiSetStatus("GeForce NOW refused the session: your account is in limited mode. Press A for the game list."
-				"\nNVIDIA limits some free accounts, often at busy times. Try later, or check a game starts at "
-				"play.geforcenow.com.");
-		char message[320];
-		_snprintf(message, sizeof(message), "GeForce NOW refused the session. Press A for the game list.\n%s%s (HTTP %d)%s",
-			reason.empty() ? "" : "Reason: ", reason.empty() ? "No reason given" : reason.c_str(), response.status,
-			owned ? "" : ". This game isn't in your GeForce NOW library: add it there first.");
-		message[sizeof(message) - 1] = 0;
-		return UiSetStatus(message);
+		if (running.fps > 0)
+			settings.fps = running.fps;
+		Log("Resuming session %.8s for %s (app %s, status %d) at %dx%d, %d fps", running.id.c_str(),
+			choice.title.c_str(), appId.c_str(), running.status, streamWidth, streamHeight, settings.fps);
+		std::string reason;
+		if (!ResumeSession(tokens, running, clientId, reason)) {
+			char message[320];
+			_snprintf(message, sizeof(message), "GeForce NOW didn't resume the game. Press A for the game list.\n%s%s",
+				reason.empty() ? "" : "Reason: ", reason.empty() ? "No reason given" : reason.c_str());
+			message[sizeof(message) - 1] = 0;
+			return UiSetStatus(message);
+		}
+		sessionId = running.id;
+		base = running.base;
+	} else {
+		Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
+			streamWidth, streamHeight, settings.fps, settings.maxKbps);
+		std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
+		if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
+			SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
+			Log("Session request failed: %s", error.c_str());
+			return UiSetStatus("The session request failed, see the log. Press A for the game list.");
+		}
+		reply = JsonParse(response.body);
+		sessionId = JsonString(JsonGet(reply, "session"), "sessionId");
+		if (response.status != 200 || JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") != 1 || sessionId.empty()) {
+			Log("Session refused: HTTP %d %s", response.status, StatusText(reply).c_str());
+			// The reason on screen too: players can't see the log. A game from All games that isn't in the library is
+			// the usual cause.
+			std::string reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
+			JsonFree(reply);
+			bool owned = false;
+			for (size_t g = 0; g < library.size() && !owned; g++) {
+				owned = library[g].appId == appId;
+				for (size_t s = 0; s < library[g].stores.size() && !owned; s++)
+					owned = library[g].stores[s].owned && library[g].stores[s].appId == appId;
+			}
+			if (reason.find("LIMITED_MODE") != std::string::npos)
+				return UiSetStatus("GeForce NOW refused the session: your account is in limited mode. Press A for the game list."
+					"\nNVIDIA limits some free accounts, often at busy times. Try later, or check a game starts at "
+					"play.geforcenow.com.");
+			char message[320];
+			_snprintf(message, sizeof(message), "GeForce NOW refused the session. Press A for the game list.\n%s%s (HTTP %d)%s",
+				reason.empty() ? "" : "Reason: ", reason.empty() ? "No reason given" : reason.c_str(), response.status,
+				owned ? "" : ". This game isn't in your GeForce NOW library: add it there first.");
+			message[sizeof(message) - 1] = 0;
+			return UiSetStatus(message);
+		}
+		JsonFree(reply);
+		Log("Session %.8s created", sessionId.c_str());
 	}
-	JsonFree(reply);
-	Log("Session %.8s created", sessionId.c_str());
 
 	Signaling sig;
 	sig.ws = nullptr;
@@ -1181,7 +1366,7 @@ void GfnRun() {
 	// Free queues can take an hour: wait until the cloud PC is ready, Back gives up
 	DWORD queueDeadline = Ms() + 2 * 60 * 60 * 1000;
 	for (int attempt = 0; !g_quitRequested && (LONG)(queueDeadline - Ms()) > 0; attempt++) {
-		if (!HttpRequest("GET", SessionBase(tokens) + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
+		if (!HttpRequest("GET", base + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
 			nullptr, response, error)) {
 			Log("Poll failed: %s", error.c_str());
 			Sleep(3000);
@@ -1247,15 +1432,33 @@ void GfnRun() {
 		ReportOffer(sig.offer);
 		passed = RunMedia(sig, signalingHost, media);
 	}
-	// End the session before anything else, so a hang while cleaning up can't leave it running
-	EndSession(tokens, sessionId, clientId);
+	// The session keeps running when the player left it running, or when a stream that played stopped without them
+	// quitting (the network, or another device took it over): Continue playing picks it up. Otherwise it ends before
+	// anything else, so a hang while cleaning up can't leave it running.
+	bool keep = g_leaveRunning || (passed && !g_quitRequested);
+	if (keep) {
+		Log("Session %.8s left running in the cloud", sessionId.c_str());
+		RememberSession(sessionId, base, appId);
+	} else {
+		EndSession(tokens, base, sessionId, clientId);
+		ForgetSession();
+	}
 	StopSignalingThread(sig);
 	if (sig.ws)
 		WsClose(sig.ws);
 	MediaDestroy(media);
 	AudioStop();
 	VideoStop();
-	if (passed)
+	if (g_leaveRunning)
+		UiSetStatus("The game is still running in the cloud. Press A for the game list.\nResume it from Continue "
+			"playing, here or on another device, before GeForce NOW closes it.");
+	else if (keep && streamWentSilent)
+		UiSetStatus("The stream stopped, maybe the game is playing on another device. Press A for the game list.\n"
+			"Once you leave it there without quitting, it's first in Continue playing here.");
+	else if (keep)
+		UiSetStatus("The stream stopped. Press A for the game list.\nIf the game is still running in the cloud, it's "
+			"first in Continue playing.");
+	else if (passed)
 		UiSetStatus("The stream ended. Press A for the game list.");
 	else if (sig.offer.empty() && !pollError.empty()) {
 		char message[320];

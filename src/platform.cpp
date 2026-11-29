@@ -7,6 +7,7 @@
 volatile bool g_quitRequested = false;
 volatile bool g_streaming = false;
 volatile bool g_relaunch = false;
+volatile bool g_leaveRunning = false;
 
 static CRITICAL_SECTION logLock;
 static char logLines[LOG_LINES][LOG_LINE_LENGTH];

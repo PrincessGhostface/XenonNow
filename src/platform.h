@@ -36,3 +36,5 @@ extern volatile bool g_quitRequested;
 extern volatile bool g_streaming;
 // Set by the worker when it's done with a game: the app restarts itself into the game list instead of quitting
 extern volatile bool g_relaunch;
+// Set with g_quitRequested when the player leaves the game running in the cloud: the worker doesn't end the session
+extern volatile bool g_leaveRunning;

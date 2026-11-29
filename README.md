@@ -33,7 +33,10 @@ in software, with (half) hand-written VMX128 code for the hottest parts of the d
   Shooter, Racing and more). Library (last played first) and All games (most popular first) are searchable grids, and
   each game has its own page with its art and description.
 - **Streaming:** video at 960 x 544 or 1280 x 720 and 30 fps, Opus sound, and your controller sent straight to the
-  game.
+  game. Games start in GeForce NOW's console mode, so Steam opens in Big Picture.
+- **Continue playing:** Leave game running in the in-game menu takes you back to your games without ending the
+  session. A game still running in the cloud, whether you left it here or started it on your PC or phone, shows first
+  on Home with RESUME on its page. Starting a different game asks before it ends the running one.
 - **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven
   mouse cursor and an on-screen keyboard.
 - **Settings:** resolution, frame rate, max bitrate, deblocking (Auto skips it while the console falls behind),
@@ -69,7 +72,7 @@ game, so the previous log usually has the problem.
 | Menus | LB / RB | Change tabs |
 | Menus | Y | Search |
 | Menus | Back | Quit |
-| In a game | Back + Start | Side menu: mouse, keyboard, exit game |
+| In a game | Back + Start | Side menu: mouse, keyboard, leave game running, exit game |
 | In a game | Hold Back + Start for 3 s | Force-quit the game |
 
 ## Known limits
