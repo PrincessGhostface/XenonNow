@@ -3,6 +3,8 @@
 #include <stdlib.h>
 #include <stdio.h>
 
+const int RESOLUTION_WIDTH[RESOLUTION_COUNT] = { 960, 1280, 1920 };
+const int RESOLUTION_HEIGHT[RESOLUTION_COUNT] = { 544, 720, 1080 };
 const int BITRATE_CHOICES[] = { 1000, 2000, 3000, 5000, 8000, 12000, 15000 };
 const int BITRATE_CHOICE_COUNT = sizeof(BITRATE_CHOICES) / sizeof(BITRATE_CHOICES[0]);
 
@@ -34,7 +36,7 @@ Settings SettingsLoad() {
 	Settings s;
 	// Before the settings screen these were files next to default.xex
 	std::string flag;
-	s.hd = ReadFileString("game:\\hd.txt", flag);
+	s.resolution = ReadFileString("game:\\hd.txt", flag) ? RES_720 : RES_544;
 	s.deblocking = ReadFileString("game:\\fastdecode.txt", flag) ? DEBLOCK_OFF : DEBLOCK_AUTO;
 	s.record = ReadFileString("game:\\record.txt", flag);
 	s.decodeThreads = 4;    // the second and third cores: fastest, and leaves the first to drawing and sound
@@ -48,8 +50,13 @@ Settings SettingsLoad() {
 	if (!ReadFileString(PATH, text))
 		return s;
 	std::string value = Value(text, "resolution");
-	if (!value.empty())
-		s.hd = value == "1280x720";
+	for (int r = 0; r < RESOLUTION_COUNT; r++) {
+		char name[16];
+		_snprintf(name, sizeof(name), "%dx%d", RESOLUTION_WIDTH[r], RESOLUTION_HEIGHT[r]);
+		name[sizeof(name) - 1] = 0;
+		if (value == name)
+			s.resolution = r;
+	}
 	// "on" was saved before Auto existed, when it was the default: those players get Auto, and "always" is On now
 	value = Value(text, "deblocking");
 	if (value == "off")
@@ -85,7 +92,8 @@ Settings SettingsLoad() {
 bool SettingsSave(const Settings& s) {
 	char text[256];
 	_snprintf(text, sizeof(text), "resolution=%s\r\ndeblocking=%s\r\nfps=%d\r\nmax_kbps=%d\r\ndecode_threads=%d\r\n"
-		"record=%s\r\nupdate_check=%s\r\ndetailed_log=%s\r\n", s.hd ? "1280x720" : "960x544",
+		"record=%s\r\nupdate_check=%s\r\ndetailed_log=%s\r\n", s.resolution == RES_1080 ? "1920x1080" :
+		s.resolution == RES_720 ? "1280x720" : "960x544",
 		s.deblocking == DEBLOCK_OFF ? "off" : s.deblocking == DEBLOCK_ON ? "always" : "auto", s.fps,
 		s.maxKbps, s.decodeThreads, s.record ? "on" : "off", s.checkUpdates ? "on" : "off",
 		s.detailedLog ? "on" : "off");

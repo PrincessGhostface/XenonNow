@@ -906,7 +906,9 @@ const char* RowName(SettingsRowId row) {
 std::string RowValue(SettingsRowId row) {
 	char text[48] = "";
 	switch (row) {
-	case ROW_RESOLUTION: return settings.hd ? "1280 \xC3\x97 720" : "960 \xC3\x97 544";
+	case ROW_RESOLUTION:
+		return settings.resolution == RES_1080 ? "1920 \xC3\x97 1080" : settings.resolution == RES_720 ? "1280 \xC3\x97 720"
+			: "960 \xC3\x97 544";
 	case ROW_FPS: _snprintf(text, sizeof(text), "%d fps", settings.fps); break;
 	case ROW_BITRATE: _snprintf(text, sizeof(text), "%d Mbps", settings.maxKbps / 1000); break;
 	case ROW_THREADS: _snprintf(text, sizeof(text), "%d", settings.decodeThreads); break;
@@ -943,7 +945,10 @@ const char* RowNote(SettingsRowId row) {
 	};
 	switch (row) {
 	case ROW_RESOLUTION:
-		return settings.hd ? "Sharper picture, but the console takes longer to decode each frame. Busy scenes can stutter."
+		return settings.resolution == RES_1080 ? "Experimental: 2.25 times the pixels of 1280 \xC3\x97 720. The console "
+				"can't decode it in time yet: expect stutter and input lag."
+			: settings.resolution == RES_720 ? "Sharper picture, but the console takes longer to decode each frame. Busy "
+				"scenes can stutter."
 			: "Smoother: 43% fewer pixels for the console to decode, scaled up by the GPU.";
 	case ROW_FPS:
 		return settings.fps == 60 ? "Experimental: the console can't decode 60 frames a second fast enough yet."
@@ -1643,7 +1648,7 @@ void SettingsInput(WORD pressed) {
 		step = 1;
 	if (step) {
 		switch (row) {
-		case ROW_RESOLUTION: settings.hd = !settings.hd; break;
+		case ROW_RESOLUTION: settings.resolution = (settings.resolution + step + RESOLUTION_COUNT) % RESOLUTION_COUNT; break;
 		case ROW_FPS: settings.fps = settings.fps == 60 ? 30 : 60; break;
 		case ROW_BITRATE: {
 			int at = 0;

@@ -77,6 +77,7 @@ game, so the previous log usually has the problem.
 - The console decodes every frame on its CPU. 1280 x 720 plays well with Decoder threads at 4 (the default) and a
   max bitrate up to about 15 Mbps; the busiest scenes can still stutter. 960 x 544 is the smoothest.
 - 60 fps is experimental: the console can't decode that fast yet.
+- 1920 x 1080 is experimental too: it has 2.25 times the pixels of 1280 x 720, so it stutters and adds input lag.
 - The server can lower the bitrate when the connection struggles.
 
 ## Building

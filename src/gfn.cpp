@@ -20,14 +20,14 @@
 
 namespace {
 // 960x544 has 43% fewer pixels than 1280x720 for the console to decode, so each picture reaches the screen sooner;
-// the GPU scales it up. The settings screen picks 1280x720 instead.
+// the GPU scales it up. The settings screen picks 1280x720 or 1920x1080 instead.
 int streamWidth = 960, streamHeight = 544;
 Settings settings;
 
 void ApplySettings() {
 	settings = SettingsLoad();
-	streamWidth = settings.hd ? 1280 : 960;
-	streamHeight = settings.hd ? 720 : 544;
+	streamWidth = RESOLUTION_WIDTH[settings.resolution];
+	streamHeight = RESOLUTION_HEIGHT[settings.resolution];
 }
 }  // namespace
 #include "input.h"

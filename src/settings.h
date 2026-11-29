@@ -12,9 +12,13 @@
 // is behind and turns it back on once it has caught up.
 enum Deblocking { DEBLOCK_OFF, DEBLOCK_ON, DEBLOCK_AUTO };
 
+// The stream's size: 960x544 decodes fastest, 1920x1080 is sharpest but more than twice the pixels of 1280x720
+enum Resolution { RES_544, RES_720, RES_1080, RESOLUTION_COUNT };
+extern const int RESOLUTION_WIDTH[RESOLUTION_COUNT], RESOLUTION_HEIGHT[RESOLUTION_COUNT];
+
 // Stream settings, kept in game:\settings.txt as name=value lines
 struct Settings {
-	bool hd;            // 1280x720 instead of 960x544
+	int resolution;     // a Resolution
 	int deblocking;     // a Deblocking value
 	int fps;            // 30, or 60 (the console can't decode 60 fps fast enough yet)
 	int maxKbps;        // the most bandwidth the stream may use
