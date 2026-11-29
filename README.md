@@ -29,8 +29,9 @@ in software, with (half) hand-written VMX128 code for the hottest parts of the d
 - **Sign in on your phone:** scan the QR code on the screen or type the short code at the link shown. Where a
   GeForce NOW partner runs the service (ABYA in Brazil, Digevo in Latin America, GFN Korea and others), pick its login
   with left/right on the sign-in screen.
-- **Your games:** Home has Continue playing, Popular on XenonNow and genre rows (Action, RPG, Shooter, Racing and
-  more). Library and All games are searchable grids, and each game has its own page with its art and description.
+- **Your games:** Home has Continue playing, Popular on XenonNow, Free to Play, RTX ON and genre rows (Action, RPG,
+  Shooter, Racing and more). Library (last played first) and All games (most popular first) are searchable grids, and
+  each game has its own page with its art and description.
 - **Streaming:** video at 960 x 544 or 1280 x 720 and 30 fps, Opus sound, and your controller sent straight to the
   game.
 - **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven

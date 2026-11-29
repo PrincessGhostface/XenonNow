@@ -73,6 +73,11 @@ int quitRow;                        // 0 stay, 1 quit
 int updateRow;                      // the update question: 0 not now, 1 update
 Game detailGame;                    // the game whose page is open
 bool detailExpanded;                // its whole description is showing
+// The store choice next to PLAY, for a game on several stores (detailGame.stores, owned ones first)
+size_t detailStore;                 // the chosen one
+bool detailOnStore;                 // right of PLAY: the dropdown has the focus
+bool detailListOpen;                // its list is open
+size_t detailListRow;               // the focused store in the list
 
 // Library and All games: a grid of the games matching the search
 const int COLUMNS = 5;
@@ -87,7 +92,7 @@ bool matchedOnce[2];
 int selected[2];
 
 // Home: rows of games
-const int HOME_ROWS = 2 + 8, HOME_MAX = 20;    // continue playing, popular, eight genres
+const int HOME_ROWS = 2 + 10, HOME_MAX = 20;    // continue playing, popular, free to play, RTX ON and eight genres
 int homeRow, homeColumn[HOME_ROWS];
 
 // The search keyboard
@@ -612,19 +617,38 @@ void DrawGrid(int i) {
 
 // ---- Home ----
 
-// Home's genre rows: a title and the catalog's name for the genre, as Game::genres has it (the catalog logs them all)
+// Home's genre rows: a title, the catalog's name for the genre as Game::genres has it (the catalog logs them all), and
+// optionally a genre to leave out: racing games are sports too, and already have their own row
 struct HomeGenre {
 	const char* title;
 	const char* name;
+	const char* without;
 };
 const HomeGenre HOME_GENRES[HOME_ROWS - 2] = {
-	{ "Action", "ACTION " }, { "RPG", "ROLEPLAYING " }, { "Shooter", "FIRSTPERSONSHOOTER " }, { "Racing", "RACING " },
-	{ "Sports", "SPORTS " }, { "Adventure", "ADVENTURE " }, { "Strategy", "STRATEGY " }, { "Simulation", "SIMULATION " },
+	{ "Free to Play", "FREETOPLAY " }, { "RTX ON", "RTXENABLED " }, { "Action", "ACTION " }, { "RPG", "ROLEPLAYING " },
+	{ "Shooter", "FIRSTPERSONSHOOTER " }, { "Racing", "RACING " }, { "Sports", "SPORTS ", "RACING " },
+	{ "Adventure", "ADVENTURE " }, { "Strategy", "STRATEGY " }, { "Simulation", "SIMULATION " },
 };
 
+// The most popular games are free to play, so they'd be in Popular, Free to Play and a genre row or two: Popular and
+// Action leave them out
+const char* const FREE_HITS[] = { "Fortnite", "Counter-Strike 2", "Genshin Impact", "Dota 2" };
+
+bool FreeHit(const Game& game) {
+	for (size_t i = 0; i < sizeof(FREE_HITS) / sizeof(FREE_HITS[0]); i++)
+		if (game.title == FREE_HITS[i])
+			return true;
+	return false;
+}
+
+bool HasGenre(const Game& game, const char* name) {
+	return (" " + game.genres).find(std::string(" ") + name) != std::string::npos;
+}
+
 bool InGenre(const Game& game, const HomeGenre& genre) {
-	size_t at = (" " + game.genres).find(std::string(" ") + genre.name);
-	return at != std::string::npos;
+	if (!HasGenre(game, genre.name) || (genre.without && HasGenre(game, genre.without)))
+		return false;
+	return genre.name != HOME_GENRES[2].name || !FreeHit(game);
 }
 
 // The games of a Home row: recently played, the most popular of all games, then the most popular of each genre
@@ -636,7 +660,8 @@ int HomeRow(int row, const Game** out) {
 				out[n++] = &(*lists[0])[g];
 	} else if (row == 1 && lists[1]) {
 		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
-			out[n++] = &(*lists[1])[g];
+			if (!FreeHit((*lists[1])[g]))
+				out[n++] = &(*lists[1])[g];
 	} else if (row >= 2 && lists[1]) {
 		for (size_t g = 0; g < lists[1]->size() && n < HOME_MAX; g++)
 			if (InGenre((*lists[1])[g], HOME_GENRES[row - 2]))
@@ -723,6 +748,76 @@ void HeroPicture(D3DTexture* picture) {
 	}
 }
 
+// "Played 2 days ago" from an ISO 8601 date, by the console's clock; empty if there's no date
+std::string PlayedAgo(const std::string& iso) {
+	int year, month, day;
+	if (iso.size() < 10 || sscanf(iso.c_str(), "%d-%d-%d", &year, &month, &day) != 3)
+		return std::string();
+	SYSTEMTIME now;
+	GetSystemTime(&now);
+	// Days from a fixed point, months as 30.6 days: close enough for days, weeks or months
+	long then = year * 365L + (month * 306 + 5) / 10 + day;
+	long today = now.wYear * 365L + (now.wMonth * 306 + 5) / 10 + now.wDay;
+	long days = today - then;
+	if (days < 0 || now.wYear < 2024)    // the console's clock isn't set
+		return "Played before";
+	if (days == 0)
+		return "Played today";
+	if (days == 1)
+		return "Played yesterday";
+	char text[48];
+	if (days < 14)
+		_snprintf(text, sizeof(text), "Played %ld days ago", days);
+	else if (days < 60)
+		_snprintf(text, sizeof(text), "Played %ld weeks ago", days / 7);
+	else if (days < 730)
+		_snprintf(text, sizeof(text), "Played %ld months ago", days / 30);
+	else
+		_snprintf(text, sizeof(text), "Played %ld years ago", days / 365);
+	text[sizeof(text) - 1] = 0;
+	return text;
+}
+
+// The store dropdown right of PLAY (by is the button's top), and its list below while it's open
+void DrawStoreChoice(const Game& game, float by) {
+	const float x = 336, w = 330, h = 64;
+	Rect(x, by, w, h, SURFACE2, 8);
+	Shape(Box(x, by, w, h, 0, 8).Outline(2, detailOnStore && !detailListOpen ? ACCENT : LINE));
+	Text(x + 24, by + 9, CAPS, "STORE", MUTED, 2);
+	std::string name = Fit(LABEL_BOLD, StoreName(game.stores[detailStore].store), w - 90);
+	Text(x + 24, by + 27, LABEL_BOLD, name.c_str(), TEXT);
+	float cx = x + w - 36, cy = by + h / 2;
+	float d = detailListOpen ? -1.0f : 1.0f;    // the chevron points up while the list is open
+	Line(cx - 7, cy - 3.5f * d, cx, cy + 3.5f * d, 3.5f, TEXT, TEXT);
+	Line(cx, cy + 3.5f * d, cx + 7, cy - 3.5f * d, 3.5f, TEXT, TEXT);
+	if (!detailListOpen)
+		return;
+	const float ly = by + h + 10, rowH = 68;
+	float lh = 16 + rowH * game.stores.size();
+	Shape(Box(x, ly + 18, w, lh, Alpha(0xFF000000, 0.55f), 12).Soft(40));
+	Rect(x, ly, w, lh, SURFACE, 12);
+	Shape(Box(x, ly, w, lh, 0, 12).Outline(2, LINE));
+	for (size_t s = 0; s < game.stores.size(); s++) {
+		float ry = ly + 8 + s * rowH;
+		bool focused = s == detailListRow, current = s == detailStore;
+		if (focused) {
+			Rect(x + 8, ry, w - 16, rowH, ACCENT_BG, 8);
+			Shape(Box(x + 8, ry, w - 16, rowH, 0, 8).Outline(2, ACCENT));
+		}
+		std::string label = Fit(LABEL_BOLD, StoreName(game.stores[s].store), w - 110);
+		Text(x + 28, ry + 10, LABEL_BOLD, label.c_str(), focused || current ? TEXT : MUTED);
+		std::string played = PlayedAgo(game.stores[s].lastPlayed);
+		const char* note = !game.stores[s].owned ? "Not in your library" : played.empty() ? "In your library" :
+			played.c_str();
+		Text(x + 28, ry + 41, SMALL, note, focused ? ACCENT : MUTED);
+		if (current) {
+			float kx = x + w - 52, ky = ry + rowH / 2;
+			Line(kx, ky, kx + 6, ky + 6, 3.5f, ACCENT, ACCENT);
+			Line(kx + 6, ky + 6, kx + 18, ky - 7, 3.5f, ACCENT, ACCENT);
+		}
+	}
+}
+
 void DrawDetail() {
 	const Game& game = detailGame;
 	detailFade.To(1, 10);
@@ -754,7 +849,18 @@ void DrawDetail() {
 	Text(96, y, CAPS, game.lastPlayed.empty() ? "READY TO PLAY" : "RECENTLY PLAYED", ACCENT, 3);
 	Font big = TextWidth(HERO, game.title.c_str()) <= 1300 ? HERO : H1;
 	Text(96, y + 30, big, Fit(big, game.title, 1300).c_str(), TEXT);
+	bool choice = game.stores.size() > 1;
 	std::string store = StoreName(game.store);
+	if (choice) {
+		// The stores it's in the library on (they come first), or that it isn't
+		size_t owned = 0;
+		while (owned < game.stores.size() && game.stores[owned].owned)
+			owned++;
+		store = owned ? "In your library on " : "Not in your library";
+		for (size_t s = 0; s < owned; s++)
+			store += (s ? (s + 1 == owned ? " and " : ", ") : "") + StoreName(game.stores[s].store);
+		store = Fit(LABEL, store, 1300);
+	}
 	Text(100, y + 142, LABEL, store.empty() ? "Ready to play" : store.c_str(), MUTED);
 	float by = y + 200;
 	Shape(Box(92, by - 4, 228, 72, Alpha(ACCENT, 0.45f), 12).Soft(26));
@@ -770,10 +876,19 @@ void DrawDetail() {
 			Text(96, ly, LABEL, line.c_str(), detailExpanded ? TEXT : MUTED);
 	}
 	Logo(96, 44 - detailScroll.value, false);
+	// Over the description: the store list opens down across it
+	if (choice)
+		DrawStoreChoice(game, by);
 	static const char* const hints[] = { "A", "Play", "B", "Back" };
 	static const char* const more[] = { "A", "Play", "B", "Back", "\xE2\x86\x93", "More" };
 	static const char* const less[] = { "A", "Play", "B", "Back", "\xE2\x86\x91", "Less" };
-	if (lines.size() > 3)
+	static const char* const storeHints[] = { "A", "Change store", "B", "Back", "\xE2\x86\x93", "More" };
+	static const char* const listHints[] = { "A", "Choose", "B", "Close" };
+	if (detailListOpen)
+		HintBar(listHints, 2);
+	else if (detailOnStore)
+		HintBar(storeHints, lines.size() > 3 && !detailExpanded ? 3 : 2);
+	else if (lines.size() > 3)
 		HintBar(detailExpanded ? less : more, 3);
 	else
 		HintBar(hints, 2);
@@ -1430,6 +1545,9 @@ void OpenDetail(const Game& game) {
 	detailGame = game;
 	focus = FOCUS_DETAIL;
 	detailExpanded = false;
+	detailStore = 0;
+	detailOnStore = detailListOpen = false;
+	detailListRow = 0;
 	detailFade.Jump(0);
 	detailScroll.Jump(0);
 	// Already sharp when the picture came early
@@ -1719,7 +1837,31 @@ void BrowseInput(WORD pressed) {
 		return;
 	}
 	if (focus == FOCUS_DETAIL) {
-		if (pressed & XINPUT_GAMEPAD_A) {
+		size_t stores = detailGame.stores.size();
+		if (detailListOpen) {
+			if ((pressed & XINPUT_GAMEPAD_DPAD_UP) && detailListRow > 0) {
+				detailListRow--;
+			} else if ((pressed & XINPUT_GAMEPAD_DPAD_DOWN) && detailListRow + 1 < stores) {
+				detailListRow++;
+			} else if (pressed & XINPUT_GAMEPAD_A) {
+				// PLAY launches the chosen store's version
+				detailStore = detailListRow;
+				detailGame.appId = detailGame.stores[detailStore].appId;
+				detailGame.store = detailGame.stores[detailStore].store;
+				detailListOpen = false;
+			} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+				detailListOpen = false;
+			}
+			return;
+		}
+		if ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) && stores > 1) {
+			detailOnStore = true;
+		} else if (pressed & XINPUT_GAMEPAD_DPAD_LEFT) {
+			detailOnStore = false;
+		} else if ((pressed & XINPUT_GAMEPAD_A) && detailOnStore) {
+			detailListOpen = true;
+			detailListRow = detailStore;
+		} else if (pressed & XINPUT_GAMEPAD_A) {
 			FinishMenu(MENU_PLAY);
 		} else if (pressed & XINPUT_GAMEPAD_DPAD_DOWN) {
 			detailExpanded = true;

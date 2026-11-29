@@ -14,11 +14,15 @@ const char* CLIENT_VERSION = "2.0.89.154";
 const char* UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/152.0.0.0 Safari/537.36";
 const char* ORIGIN = "https://play.geforcenow.com";
 const int PAGE_SIZE = 200;
+// Most popular first, as the web client's "Most Popular" (its sortOrderDefinitions). The relevance it used to ask for
+// only means something with a search, so without one everything came back A to Z. The library is sorted by last played
+// afterwards (LaterPlayed).
+const char* SORT = "itemMetadata.gfnPopularityRank:ASC,sortName:ASC";
 
 const char* QUERY =
 	"query GetCatalogApps($vpcId: String!, $locale: String!, $sortString: String!, $fetchCount: Int!, $cursor: String!, "
 	"$filters: AppFilterFields!) { apps(vpcId: $vpcId, language: $locale, orderBy: $sortString, first: $fetchCount, "
-	"after: $cursor, filters: $filters) { items { id title variants { id appStore gfn { library { lastPlayedDate } } } "
+	"after: $cursor, filters: $filters) { items { id title variants { id appStore gfn { library { lastPlayedDate status selected } features { ... on GfnSubscriptionFeatureValue { key value } } } } "
 	"images { HERO_IMAGE MARQUEE_HERO_IMAGE FEATURE_IMAGE TV_BANNER SCREENSHOTS KEY_ART KEY_IMAGE GAME_BOX_ART } DESCRIPTION GENRES } "
 	"pageInfo { hasNextPage endCursor } } }";
 
@@ -160,6 +164,16 @@ std::string FirstUrl(const Json* images, const char* key) {
 	return field->type == JSON_STRING ? field->text : std::string();
 }
 
+bool StoreFirst(const GameStore& a, const GameStore& b) {
+	if (a.owned != b.owned)
+		return a.owned;
+	if (!a.owned)
+		return false;    // the rest keep the catalog's order
+	if (a.selected != b.selected)
+		return a.selected;
+	return a.lastPlayed > b.lastPlayed;
+}
+
 void TakeItem(const Json* item, std::vector<Game>& games) {
 	Game game;
 	game.title = Ascii(JsonString(item, "title"));
@@ -169,14 +183,40 @@ void TakeItem(const Json* item, std::vector<Game>& games) {
 	for (const Json* v = variants ? variants->child : nullptr; v; v = v->next) {
 		if (!chosen && AllDigits(JsonString(v, "id")))
 			chosen = v;
-		std::string played = JsonString(JsonGet(JsonGet(v, "gfn"), "library"), "lastPlayedDate");
+		const Json* library = JsonGet(JsonGet(v, "gfn"), "library");
+		std::string played = JsonString(library, "lastPlayedDate");
 		if (game.lastPlayed.empty() && !played.empty())
 			game.lastPlayed = played;
+		// Every store version, for the game page's store choice
+		if (AllDigits(JsonString(v, "id"))) {
+			std::string status = JsonString(library, "status");
+			GameStore store;
+			store.appId = JsonString(v, "id");
+			store.store = JsonString(v, "appStore");
+			store.lastPlayed = played;
+			store.owned = !status.empty() && status != "NOT_OWNED";
+			const Json* selected = JsonGet(library, "selected");
+			store.selected = store.owned && selected && selected->number != 0;
+			game.stores.push_back(store);
+		}
+		// Ray tracing on GeForce NOW's servers (the web client's RTX filter): kept with the genres as RTXENABLED, for
+		// Home's RTX ON row
+		const Json* features = JsonGet(JsonGet(v, "gfn"), "features");
+		for (const Json* f = features && features->type == JSON_ARRAY ? features->child : nullptr; f; f = f->next)
+			if (JsonString(f, "key") == "RTX_ENABLED" && JsonString(f, "value") != "false" &&
+				game.genres.find("RTXENABLED ") == std::string::npos)
+				AddGenre("RTX_ENABLED", game.genres);
 	}
 	if (!chosen && variants && !AllDigits(id))
 		chosen = variants->child;
 	game.appId = chosen ? JsonString(chosen, "id") : id;
 	game.store = chosen ? JsonString(chosen, "appStore") : std::string();
+	// An owned store rather than the first in the list: the one GeForce NOW has selected, else the last played
+	std::stable_sort(game.stores.begin(), game.stores.end(), StoreFirst);
+	if (!game.stores.empty()) {
+		game.appId = game.stores[0].appId;
+		game.store = game.stores[0].store;
+	}
 	// Wide art suits the tiles; the square image or the box art when a game has nothing wider
 	const Json* images = JsonGet(item, "images");
 	game.art = FirstUrl(images, "TV_BANNER");
@@ -249,7 +289,7 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 		_snprintf(numbers, sizeof(numbers), "%d", PAGE_SIZE);
 		numbers[sizeof(numbers) - 1] = 0;
 		std::string body = std::string("{\"query\":") + JsonQuote(Query()) + ",\"variables\":{\"vpcId\":" + JsonQuote(vpcId) +
-			",\"locale\":\"en_US\",\"sortString\":\"itemMetadata.relevance:DESC,sortName:ASC\",\"fetchCount\":" + numbers +
+			",\"locale\":\"en_US\",\"sortString\":\"" + std::string(SORT) + "\",\"fetchCount\":" + numbers +
 			",\"cursor\":" + JsonQuote(cursor) + ",\"filters\":" + filters + "}}";
 		HttpResponse response;
 		if (!HttpRequest("POST", GRAPHQL, Headers(jwt, true), body, "application/json", response, error))
@@ -308,8 +348,13 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 			}
 		Log("Catalog: genres:%s", seen.c_str());
 	}
-	if (ownedOnly)
+	if (ownedOnly) {
 		std::stable_sort(games.begin(), games.end(), LaterPlayed);
+		unsigned several = 0;
+		for (size_t g = 0; g < games.size(); g++)
+			several += games[g].stores.size() > 1 && games[g].stores[1].owned;
+		Log("Catalog: %u of them on several stores", several);
+	}
 	Log("Catalog: %u %s", (unsigned)games.size(), ownedOnly ? "games in the library" : "games in the catalog");
 	return !games.empty() || error.empty();
 }

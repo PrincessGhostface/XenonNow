@@ -1152,8 +1152,11 @@ void GfnRun() {
 		std::string reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
 		JsonFree(reply);
 		bool owned = false;
-		for (size_t g = 0; g < library.size() && !owned; g++)
+		for (size_t g = 0; g < library.size() && !owned; g++) {
 			owned = library[g].appId == appId;
+			for (size_t s = 0; s < library[g].stores.size() && !owned; s++)
+				owned = library[g].stores[s].owned && library[g].stores[s].appId == appId;
+		}
 		if (reason.find("LIMITED_MODE") != std::string::npos)
 			return UiSetStatus("GeForce NOW refused the session: your account is in limited mode. Press A for the game list."
 				"\nNVIDIA limits some free accounts, often at busy times. Try later, or check a game starts at "
