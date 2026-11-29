@@ -264,13 +264,19 @@ bool DeviceLogin(Tokens& t) {
 	std::vector<std::string> names;
 	for (size_t i = 0; i < providers.size(); i++)
 		names.push_back(providers[i].name);
-	// NVIDIA stays selected: the player moves to a partner (left/right) when that's where their account is
 	UiSetProviders(names, 0, recommended);
 	HttpResponse response;
 	std::string error;
 	int choice = 0;
 restart:
-	choice = UiProviderChoice();
+	// The login first, NVIDIA selected (most people's), then the code for it. B on the code screen comes back here.
+	if (providers.size() > 1) {
+		UiHideCode();
+		choice = UiPickProvider(names, choice, recommended);
+		if (choice < 0)
+			return false;
+		UiSetStatus("Asking for a sign-in code");
+	}
 	if (choice < 0 || choice >= (int)providers.size())
 		choice = 0;
 	Log("Sign-in with %s", providers[choice].code.c_str());
@@ -303,12 +309,14 @@ restart:
 	if (interval < 1)
 		interval = 1;
 	while ((LONG)(deadline - Ms()) > 0 && !g_quitRequested) {
-		// Waits in short steps so a different login (left/right on the sign-in screen) gets a new code straight away
-		bool switched = false;
-		for (DWORD waitUntil = Ms() + interval * 1000; (LONG)(waitUntil - Ms()) > 0 && !switched; Sleep(100))
-			switched = UiProviderChoice() != choice;
-		if (switched)
+		// Waits in short steps so B (another login) goes back to the list straight away
+		bool back = false;
+		for (DWORD waitUntil = Ms() + interval * 1000; (LONG)(waitUntil - Ms()) > 0 && !back; Sleep(100))
+			back = UiCodeBack();
+		if (back) {
+			Log("Sign-in: back to the login list");
 			goto restart;
+		}
 		const char* poll[] = { "grant_type", "urn:ietf:params:oauth:grant-type:device_code",
 			"device_code", deviceCode.c_str(), "client_id", LOGIN_CLIENT_ID };
 		if (!HttpRequest("POST", "https://login.nvidia.com/token", LoginHeaders(), Form(poll, 6),
@@ -690,6 +698,191 @@ bool ResumeSession(const Tokens& t, const CloudSession& s, const std::string& cl
 	return code == 1 || code == 34;
 }
 
+// The linked stores for Connect account. Returns the list, empty when GeForce NOW didn't answer.
+std::vector<LinkedStore> ShowLinkedStores(const std::string& jwt) {
+	std::vector<LinkedStore> stores;
+	std::string error;
+	if (!CatalogLinkedStores(jwt, stores, error))
+		Log("Linked stores didn't load: %s", error.c_str());
+	std::vector<std::string> names;
+	for (size_t i = 0; i < stores.size(); i++)
+		names.push_back(stores[i].store);
+	UiSetLinkedStores(names);
+	return stores;
+}
+
+// Connect account: the store's sign-in page as a QR code, then GeForce NOW is asked every few seconds whether the
+// store is linked. Then its library is synced and the game list loaded again. Returns the note for the Settings row.
+std::string ConnectStore(const std::string& jwt, const std::string& vpcId, const std::string& store,
+	std::vector<Game>& library) {
+	std::string name = UiStoreName(store);
+	UiSetStatus(("Getting the " + name + " sign-in page").c_str());
+	std::string url, error;
+	// GeForce NOW only takes these local addresses to send the browser to when it's done (OpenNOW's callback ports).
+	// The phone can't open them and shows an error page, but the link is made before it goes there.
+	static const char* const ports[] = { "2259", "6460", "7119", "8870", "9096" };
+	bool got = false;
+	for (size_t i = 0; i < sizeof(ports) / sizeof(ports[0]) && !got; i++) {
+		error.clear();
+		got = CatalogLinkUrl(jwt, store, std::string("http://localhost:") + ports[i] + "/", url, error);
+		if (!got)
+			Log("Connect: no sign-in page for %s returning to port %s: %s", store.c_str(), ports[i], error.c_str());
+	}
+	if (!got)
+		return "GeForce NOW didn't give a " + name + " sign-in page. Try again in a moment.";
+	size_t hostEnd = url.find('/', url.find("://") == std::string::npos ? 0 : url.find("://") + 3);
+	Log("Connect: %s sign-in page on %s, %u characters", store.c_str(), url.substr(0, hostEnd).c_str(),
+		(unsigned int)url.size());
+	// Linked already: done once another account (or the same one again, which changes nothing we can see) is linked
+	bool wasLinked = false;
+	std::string oldUser;
+	std::vector<LinkedStore> current;
+	error.clear();
+	if (CatalogLinkedStores(jwt, current, error))
+		for (size_t i = 0; i < current.size(); i++)
+			if (current[i].store == store) {
+				wasLinked = true;
+				oldUser = current[i].user;
+			}
+	// Five minutes to sign in, then it gives up
+	DWORD start = Ms();
+	bool linked = false;
+	UiShowLink(name, url, wasLinked ? name + " is already connected. Sign in to connect another account, or press B "
+		"to keep this one." : "Waiting for you to sign in");
+	while (!linked && !UiLinkCancelled() && !g_quitRequested && Ms() - start < 300000) {
+		for (int i = 0; i < 30 && !UiLinkCancelled(); i++)
+			Sleep(100);
+		std::vector<LinkedStore> stores;
+		error.clear();
+		if (!CatalogLinkedStores(jwt, stores, error))
+			continue;
+		for (size_t i = 0; i < stores.size(); i++)
+			linked = linked || (stores[i].store == store && (!wasLinked || stores[i].user != oldUser));
+	}
+	bool cancelled = UiLinkCancelled();
+	UiShowLink(std::string(), std::string(), std::string());
+	if (!linked) {
+		Log("Connect: %s %s", store.c_str(), cancelled ? "cancelled" : "not linked after five minutes");
+		if (wasLinked)
+			return name + " is still connected to the same account.";
+		return cancelled ? name + " wasn't connected." : name + " wasn't connected within five minutes. Try again.";
+	}
+	Log("Connect: %s linked", store.c_str());
+	ShowLinkedStores(jwt);
+	// Its games: a sync where the store has one, then the library again
+	if (store != "EPIC") {
+		error.clear();
+		UiSetStatus(("Syncing " + name).c_str());
+		if (!CatalogSyncStore(jwt, store, error))
+			Log("Connect: %s sync refused: %s", store.c_str(), error.c_str());
+		else
+			Sleep(5000);
+	}
+	UiSetStatus("Loading your games");
+	std::vector<Game> fresh;
+	error.clear();
+	size_t had = library.size();
+	if (CatalogFetch(jwt, vpcId, true, 2000, fresh, error))
+		library.swap(fresh);
+	char count[160];
+	_snprintf(count, sizeof(count), " Your library has %u games (%u before). If some are missing, use Sync library "
+		"in a few minutes.", (unsigned int)library.size(), (unsigned int)had);
+	count[sizeof(count) - 1] = 0;
+	return name + " is connected." + count;
+}
+
+// "Steam, Xbox and Ubisoft"
+std::string StoreList(const std::vector<std::string>& stores) {
+	std::string text;
+	for (size_t i = 0; i < stores.size(); i++)
+		text += (i ? (i + 1 == stores.size() ? " and " : ", ") : "") + UiStoreName(stores[i]);
+	return text;
+}
+
+// Settings, Sync library: GeForce NOW reads every linked store again (as play.geforcenow.com's Connections page does),
+// then the library is fetched once those syncs are done. Returns the note for the Settings row.
+std::string SyncLibrary(const std::string& jwt, const std::string& vpcId, std::vector<Game>& library) {
+	UiSetStatus("Looking up your linked stores");
+	std::vector<LinkedStore> before, now;
+	std::string error;
+	if (!CatalogLinkedStores(jwt, before, error)) {
+		Log("Sync: the linked stores didn't load: %s", error.c_str());
+		return "GeForce NOW didn't list your linked stores (" + error + "). Try again in a moment.";
+	}
+	std::string names;
+	for (size_t i = 0; i < before.size(); i++)
+		names += " " + before[i].store + "(" + (before[i].syncState.empty() ? "never" : before[i].syncState) + ")";
+	Log("Sync: linked stores:%s", names.empty() ? " none" : names.c_str());
+	if (before.empty())
+		return "No stores are linked to your GeForce NOW account. Link Steam, Xbox, Ubisoft or others at "
+			"play.geforcenow.com, Settings, Connections, then sync here.";
+	std::vector<std::string> pending, failed;
+	for (size_t i = 0; i < before.size(); i++) {
+		if (before[i].store == "EPIC")
+			continue;
+		UiSetStatus(("Syncing " + UiStoreName(before[i].store)).c_str());
+		error.clear();
+		if (CatalogSyncStore(jwt, before[i].store, error)) {
+			pending.push_back(before[i].store);
+		} else {
+			Log("Sync: %s refused: %s", before[i].store.c_str(), error.c_str());
+			failed.push_back(before[i].store);
+		}
+	}
+	// NVIDIA reads the stores in the background: wait up to a minute for each to show a newer sync date
+	std::vector<std::string> done;
+	DWORD start = Ms();
+	while (!pending.empty() && Ms() - start < 60000 && !g_quitRequested) {
+		UiSetStatus(("Waiting for " + UiStoreName(pending[0]) + " to sync").c_str());
+		Sleep(3000);
+		error.clear();
+		if (!CatalogLinkedStores(jwt, now, error))
+			continue;
+		for (size_t p = 0; p < pending.size();) {
+			const LinkedStore* was = nullptr, *is = nullptr;
+			for (size_t i = 0; i < before.size(); i++)
+				if (before[i].store == pending[p])
+					was = &before[i];
+			for (size_t i = 0; i < now.size(); i++)
+				if (now[i].store == pending[p])
+					is = &now[i];
+			if (is && was && is->syncDate != was->syncDate && !is->syncDate.empty()) {
+				Log("Sync: %s finished: %s, %d games", is->store.c_str(), is->syncState.c_str(), is->games);
+				(is->syncState == "SYNC_SUCCESS" ? done : failed).push_back(pending[p]);
+				pending.erase(pending.begin() + p);
+			} else {
+				p++;
+			}
+		}
+	}
+	for (size_t p = 0; p < pending.size(); p++)
+		Log("Sync: %s still syncing after a minute", pending[p].c_str());
+	UiSetStatus("Loading your games");
+	std::vector<Game> fresh;
+	error.clear();
+	size_t had = library.size();
+	if (CatalogFetch(jwt, vpcId, true, 2000, fresh, error))
+		library.swap(fresh);
+	else
+		Log("Sync: the library didn't load again: %s", error.c_str());
+	Log("Sync: %u games in the library, %u before", (unsigned int)library.size(), (unsigned int)had);
+
+	std::string note;
+	char count[96];
+	_snprintf(count, sizeof(count), "Your library has %u game%s (%u before).", (unsigned int)library.size(),
+		library.size() == 1 ? "" : "s", (unsigned int)had);
+	count[sizeof(count) - 1] = 0;
+	if (!done.empty())
+		note += "Synced " + StoreList(done) + ". ";
+	if (!pending.empty())
+		note += StoreList(pending) + " is still syncing: sync again in a few minutes. ";
+	if (!failed.empty())
+		note += StoreList(failed) + " didn't sync: link it again at play.geforcenow.com. ";
+	if (done.empty() && pending.empty() && failed.empty())
+		note += "Only Epic Games is linked, and GeForce NOW syncs it by itself. ";
+	return note + count;
+}
+
 // host, port and path of the NVST WebSocket, following OpenNOW's buildSignalingUrl
 bool SignalingTarget(const Json* session, std::string& host, std::string& path) {
 	Json* conns = JsonGet(session, "connectionInfo");
@@ -732,6 +925,12 @@ struct Signaling {
 	volatile bool closed;
 	volatile bool stopThread;
 	HANDLE thread;
+	// Alliance servers can leave the picture waiting on a keyframe a PLI alone never brings, so with a partner login
+	// each PLI is also asked for over signalling (as OpenNOW-4Handhelds does). The media loop counts the asks, the
+	// signalling thread sends them, so only one thread ever writes to the socket.
+	bool alliance;
+	volatile LONG keyframeAsks;
+	LONG keyframesSent;
 };
 
 bool SignalingOpen(Signaling& s, const std::string& host, const std::string& path, const std::string& sessionId) {
@@ -869,8 +1068,19 @@ void ReportOffer(const std::string& sdp) {
 // which must never hold up the media loop
 DWORD WINAPI SignalingThread(LPVOID context) {
 	Signaling& s = *(Signaling*)context;
-	while (!s.stopThread && !s.closed)
-		SignalingPump(s, 100);
+	while (!s.stopThread && !s.closed) {
+		LONG asks = s.keyframeAsks;
+		if (asks != s.keyframesSent) {
+			s.keyframesSent = asks;
+			char msg[128];
+			_snprintf(msg, sizeof(msg), "{\"type\":\"request_keyframe\",\"reason\":\"decoder\",\"backlogFrames\":0,"
+				"\"attempt\":%ld}", asks);
+			msg[sizeof(msg) - 1] = 0;
+			SignalingSendPeer(s, msg);
+		}
+		// Short waits while a keyframe is being asked for, so the next ask isn't held up by a quiet socket
+		SignalingPump(s, s.alliance ? 50 : 100);
+	}
 	return 0;
 }
 
@@ -1101,8 +1311,8 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			break;
 		}
 		DWORD outside = Ms();
-		if (VideoWaitingForKeyframe())
-			MediaRequestKeyframe(media);
+		if (VideoWaitingForKeyframe() && MediaRequestKeyframe(media) && sig.alliance)
+			InterlockedIncrement(&sig.keyframeAsks);
 		DWORD inputStart = Ms();
 		PumpInput(media, pump);
 		if (Ms() - inputStart > loopPeaks.inputMs)
@@ -1224,6 +1434,8 @@ void GfnRun() {
 		allLoaded = true;
 	else
 		Log("Catalog: all games didn't load: %s", error.c_str());
+	// For Connect account: which stores are linked already
+	ShowLinkedStores(jwt);
 	// A game still running in the cloud goes first on Home, to pick up where it was left
 	std::string clientId = NewUuid();
 	CloudSession running;
@@ -1233,6 +1445,14 @@ void GfnRun() {
 	while (true) {
 		UiSetStatus("Choose a game");
 		choice = UiChooseGame(&library, &all, allLoaded);
+		if (choice.action == MENU_SYNC) {
+			UiSetSyncNote(SyncLibrary(jwt, vpcId, library));
+			continue;
+		}
+		if (choice.action == MENU_CONNECT) {
+			UiSetConnectNote(ConnectStore(jwt, vpcId, choice.store, library));
+			continue;
+		}
 		if (choice.action != MENU_LOAD_ALL)
 			break;
 		UiSetStatus("Loading all games");
@@ -1360,6 +1580,8 @@ void GfnRun() {
 	sig.ws = nullptr;
 	sig.closed = false;
 	sig.thread = nullptr;
+	sig.alliance = !tokens.provider.empty() && tokens.provider != "NVIDIA";
+	sig.keyframeAsks = sig.keyframesSent = 0;
 	InitializeCriticalSection(&sig.candidateLock);
 	std::string signalingHost, pollError;
 	std::vector<std::string> answeredAds;

@@ -141,4 +141,6 @@ XenonNow's own code is under the [MIT License](LICENSE). The third-party code be
 - libopus 1.5.2 (BSD-3), with `tools/opus-1.5.2-c89.patch`
 - Protocol details follow OpenNOW-vita (MPL-2.0)
 - The API proxy follows OpenNOW's session proxy (MIT)
+- Sync library uses the same account linking requests as OpenNOW's game account connections (MIT)
+- On Alliance partners, keyframes are also asked for over signalling, as [OpenNOW-4Handhelds](https://github.com/OpenCloudGaming/OpenNOW-4Handhelds) by dpadGuy does (MIT)
 - Inter 4.1 and Sora (SIL Open Font License 1.1, `licenses/`), baked into `src/ui_fonts.h` by `tools/build_fonts.py`

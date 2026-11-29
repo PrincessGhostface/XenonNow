@@ -66,6 +66,7 @@ bool MediaSendInput(Media* media, const std::string& packet);
 // Turns on transport-wide congestion control feedback for this RTP header extension id
 void MediaSetTransportCc(Media* media, int extensionId);
 // Asks the server for a keyframe (RTCP PLI), at most every 400 ms
-void MediaRequestKeyframe(Media* media);
+// True when a PLI went out now, false while the last one is too recent or video hasn't started
+bool MediaRequestKeyframe(Media* media);
 
 void MediaDestroy(Media* media);

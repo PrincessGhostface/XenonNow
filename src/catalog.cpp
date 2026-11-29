@@ -3,6 +3,7 @@
 #include "http.h"
 #include "json.h"
 #include <algorithm>
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -377,6 +378,106 @@ bool CatalogFetch(const std::string& jwt, const std::string& vpcId, bool ownedOn
 	}
 	Log("Catalog: %u %s", (unsigned)games.size(), ownedOnly ? "games in the library" : "games in the catalog");
 	return !games.empty() || error.empty();
+}
+
+// Linked stores and their syncs: the queries play.geforcenow.com makes, as OpenNOW's account connections (MIT)
+const char* LINKED_STORES_QUERY = "{ userAccount { storesData { store accountLinkingData { userIdentifier "
+	"accountSyncingData { totalNumberOfSyncedGfnGames syncState syncDate } } } } }";
+const char* ACCOUNT_LINKING = "https://als.geforcenow.com/v1";
+
+bool CatalogLinkedStores(const std::string& jwt, std::vector<LinkedStore>& stores, std::string& error) {
+	stores.clear();
+	HttpResponse response;
+	if (!HttpRequest("POST", GRAPHQL, Headers(jwt, true), std::string("{\"query\":") + JsonQuote(LINKED_STORES_QUERY) + "}",
+		"application/json", response, error))
+		return false;
+	Json* reply = JsonParse(response.body);
+	const Json* list = JsonGet(JsonGet(JsonGet(reply, "data"), "userAccount"), "storesData");
+	if (response.status != 200 || !list) {
+		const Json* errors = JsonGet(reply, "errors");
+		error = errors && errors->child ? JsonString(errors->child, "message") : std::string("no store list");
+		char status[32];
+		_snprintf(status, sizeof(status), " (HTTP %d)", response.status);
+		status[sizeof(status) - 1] = 0;
+		error += status;
+		JsonFree(reply);
+		return false;
+	}
+	for (const Json* s = list->child; s; s = s->next) {
+		const Json* linking = JsonGet(s, "accountLinkingData");
+		if (!linking || linking->type == JSON_NULL)
+			continue;
+		const Json* sync = JsonGet(linking, "accountSyncingData");
+		LinkedStore store;
+		store.store = JsonString(s, "store");
+		for (size_t i = 0; i < store.store.size(); i++)
+			store.store[i] = store.store[i] == ' ' || store.store[i] == '-' ? '_' : (char)toupper((unsigned char)store.store[i]);
+		if (store.store == "UBISOFT" || store.store == "UBISOFT_CONNECT")
+			store.store = "UPLAY";
+		else if (store.store == "BATTLE_NET" || store.store == "BLIZZARD")
+			store.store = "BATTLENET";
+		else if (store.store == "EPIC_GAMES" || store.store == "EPIC_GAMES_STORE")
+			store.store = "EPIC";
+		store.user = JsonString(linking, "userIdentifier");
+		store.syncState = JsonString(sync, "syncState");
+		store.syncDate = JsonString(sync, "syncDate");
+		store.games = (int)JsonNumber(sync, "totalNumberOfSyncedGfnGames", 0);
+		if (!store.store.empty())
+			stores.push_back(store);
+	}
+	JsonFree(reply);
+	return true;
+}
+
+std::vector<std::string> LinkingHeaders(const std::string& jwt) {
+	std::vector<std::string> h;
+	h.push_back("Accept: application/json, text/plain, */*");
+	h.push_back("Authorization: Bearer " + jwt);
+	h.push_back(std::string("Origin: ") + ORIGIN);
+	h.push_back(std::string("Referer: ") + ORIGIN + "/");
+	h.push_back(std::string("User-Agent: ") + UA);
+	return h;
+}
+
+bool CatalogLinkUrl(const std::string& jwt, const std::string& store, const std::string& redirect, std::string& url,
+	std::string& error) {
+	url.clear();
+	HttpResponse response;
+	if (!HttpRequest("GET", std::string(ACCOUNT_LINKING) + "/login_url?platform=" + UrlEncode(store) + "&redirect_uri=" +
+		UrlEncode(redirect) + "&client_id=gfn-pc", LinkingHeaders(jwt), "", nullptr, response, error))
+		return false;
+	Json* reply = JsonParse(response.body);
+	url = JsonString(reply, "login_url");
+	JsonFree(reply);
+	if (response.status != 200 || url.empty()) {
+		char text[64];
+		_snprintf(text, sizeof(text), "HTTP %d", response.status);
+		text[sizeof(text) - 1] = 0;
+		error = text;
+		if (!response.body.empty())
+			error += " " + response.body.substr(0, 160);
+		url.clear();
+		return false;
+	}
+	return true;
+}
+
+bool CatalogSyncStore(const std::string& jwt, const std::string& store, std::string& error) {
+	std::vector<std::string> h = LinkingHeaders(jwt);
+	HttpResponse response;
+	if (!HttpRequest("POST", std::string(ACCOUNT_LINKING) + "/sync/" + store, h, "{}", "application/json", response, error))
+		return false;
+	// 202: accepted, NVIDIA reads the store's library in the background
+	if (response.status != 202 && response.status != 200) {
+		char text[64];
+		_snprintf(text, sizeof(text), "HTTP %d", response.status);
+		text[sizeof(text) - 1] = 0;
+		error = text;
+		if (!response.body.empty())
+			error += " " + response.body.substr(0, 160);
+		return false;
+	}
+	return true;
 }
 
 std::string CatalogImageUrl(const std::string& art, int width) {

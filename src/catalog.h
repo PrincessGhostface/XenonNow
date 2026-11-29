@@ -27,6 +27,27 @@ struct Game {
 	                          // and RTXENABLED for ray-traced games
 };
 
+// A store linked to the account (STEAM, XBOX, UPLAY...) and its last library sync, as GeForce NOW reports it
+struct LinkedStore {
+	std::string store;
+	std::string user;         // the store account's id, which changes when another account is linked
+	std::string syncState;    // SYNC_SUCCESS when the last sync worked, empty if it never synced
+	std::string syncDate;     // ISO 8601, changes when a sync finishes
+	int games;                // games GeForce NOW found in it
+};
+
+// The stores linked to the account. False with error set when GeForce NOW didn't answer.
+bool CatalogLinkedStores(const std::string& jwt, std::vector<LinkedStore>& stores, std::string& error);
+
+// Asks GeForce NOW to read a linked store's library again. It finishes later on NVIDIA's side, when
+// CatalogLinkedStores shows a newer syncDate. Epic Games can't be synced this way.
+bool CatalogSyncStore(const std::string& jwt, const std::string& store, std::string& error);
+
+// The store sign-in page that links a store account (EPIC, UPLAY, XBOX...) to GeForce NOW, opened on a phone. Once
+// the player signs in there, CatalogLinkedStores lists the store. redirect is where the page goes when it's done.
+bool CatalogLinkUrl(const std::string& jwt, const std::string& store, const std::string& redirect, std::string& url,
+	std::string& error);
+
 // The picture as a JPEG this many pixels wide: NVIDIA's image server scales and converts it
 std::string CatalogImageUrl(const std::string& art, int width);
 

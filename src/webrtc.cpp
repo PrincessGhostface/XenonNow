@@ -1354,11 +1354,12 @@ void MediaSetTransportCc(Media* m, int extensionId) {
 	m->twccId = extensionId;
 }
 
-void MediaRequestKeyframe(Media* m) {
+bool MediaRequestKeyframe(Media* m) {
 	if (!m->srtpReady || !m->videoStarted || Ms() - m->lastPli < (DWORD)PLI_INTERVAL_MS)
-		return;
+		return false;
 	m->lastPli = Ms();
 	SendFeedback(m, true);
+	return true;
 }
 
 void MediaSetVideoSink(Media* m, VideoSink sink, void* context) {

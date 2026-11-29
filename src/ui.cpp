@@ -49,6 +49,13 @@ CRITICAL_SECTION stateLock;
 char status[320] = "Starting";    // a second line after a newline shows below in smaller text
 char codeUrl[200];
 std::vector<std::string> providerNames;    // the sign-in screen's logins, under stateLock
+bool pickingProvider;                       // the login list shows, under stateLock
+volatile bool providerPicked, codeBack;
+std::string syncNote;                       // what the last library sync did, under stateLock
+std::string connectNote;                    // what the last link did, under stateLock
+std::vector<std::string> linkedStores;      // STEAM, UPLAY...: linked to the account, under stateLock
+std::string linkStore, linkUrl, linkLine;   // the link screen, under stateLock; shown while linkUrl isn't empty
+volatile bool linkCancelled;
 int providerChoice, providerRecommended;
 char code[32];
 char playingTitle[128];
@@ -66,12 +73,16 @@ bool allLoaded;
 enum Tab { TAB_HOME, TAB_LIBRARY, TAB_ALL, TAB_SETTINGS, TABS };
 const char* const TAB_NAMES[TABS] = { "Home", "Library", "All games", "Settings" };
 enum Focus { FOCUS_TABS, FOCUS_CONTENT, FOCUS_SEARCH, FOCUS_KEYBOARD, FOCUS_DETAIL, FOCUS_QUIT, FOCUS_CATEGORIES,
-	FOCUS_ROWS, FOCUS_UPDATE };
+	FOCUS_ROWS, FOCUS_UPDATE, FOCUS_CONNECT };
 int tab = TAB_LIBRARY;
 Focus focus = FOCUS_CONTENT;
 Focus quitFrom;                     // where the quit question came from
 int quitRow;                        // 0 stay, 1 quit
 int updateRow;                      // the update question: 0 not now, 1 update
+int connectRow;                     // Connect account: the store picked
+// The stores Connect account offers: the ones GeForce NOW links with a sign-in page
+const char* const CONNECT_STORES[] = { "STEAM", "EPIC", "UPLAY", "XBOX", "BATTLENET", "GOG", "GAIJIN" };
+const int CONNECT_COUNT = sizeof(CONNECT_STORES) / sizeof(CONNECT_STORES[0]);
 Game detailGame;                    // the game whose page is open
 bool detailExpanded;                // its whole description is showing
 // The store choice next to PLAY, for a game on several stores (detailGame.stores, owned ones first)
@@ -109,12 +120,12 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY };
+	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SYNC, ROW_CONNECT };
 const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
 	ROW_RECORD, ROW_BENCHMARK, ROW_SCREENSHOTS,
 #endif
-	ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SIGN_OUT };
+	ROW_CONNECT, ROW_SYNC, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SIGN_OUT };
 const int SETTINGS_ROWS = sizeof(SETTINGS_ROW_IDS) / sizeof(SETTINGS_ROW_IDS[0]);
 const char* const CATEGORIES[3] = { "Stream", "Decoder", "Account" };
 int settingsCategory, settingsRow;
@@ -950,7 +961,9 @@ void DrawDetail() {
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
 		"Record next game", "Decoder benchmark", "Screenshot button", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging",
-		"API proxy" };
+		"API proxy", "Sync library", "Connect account" };
+	// One name per SettingsRowId, in its order
+	static_assert(sizeof(names) / sizeof(names[0]) == ROW_CONNECT + 1, "a settings row has no name");
 	return names[row];
 }
 
@@ -972,6 +985,8 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_UPDATE_CHECK: return settings.checkUpdates ? "On" : "Off";
 	case ROW_LOGGING: return settings.detailedLog ? "On" : "Off";
 	case ROW_PROXY: return settings.useProxy ? "On" : "Off";
+	case ROW_SYNC: return "Sync";
+	case ROW_CONNECT: return "Open";
 	case ROW_UPDATE: {
 		if (!settings.checkUpdates)
 			return "Checks are off";
@@ -991,7 +1006,7 @@ const char* RowNote(SettingsRowId row) {
 		"One thread decodes each picture: too slow for most games.",
 		"Two threads share each picture, on the third core.",
 		"Three threads share each picture, on the third core and half the second.",
-		"Recommended: four threads share each picture, on the second and third cores. The first is left to drawing "
+		"Four threads share each picture, on the second and third cores. The first is left to drawing "
 			"and sound.",
 		"A fifth thread shares the first core with sound. Usually no faster than 4.",
 		"All six hardware threads. Usually slower than 4: the first core also draws the screen.",
@@ -1005,11 +1020,11 @@ const char* RowNote(SettingsRowId row) {
 			: "Smoother: 43% fewer pixels for the console to decode, scaled up by the GPU.";
 	case ROW_FPS:
 		return settings.fps == 60 ? "The console can't decode 60 frames a second fast enough yet."
-			: "Recommended for Xbox 360.";
+			: "Steady on Xbox 360: the console decodes 30 frames a second in time.";
 	case ROW_BITRATE:
 		return "Higher looks sharper. Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
 	case ROW_DEBLOCKING:
-		return settings.deblocking == DEBLOCK_AUTO ? "Recommended: smooths the edges between blocks, and skips it while "
+		return settings.deblocking == DEBLOCK_AUTO ? "Smooths the edges between blocks, and skips it while "
 				"the console falls behind, so busy scenes stutter less."
 			: settings.deblocking == DEBLOCK_ON ? "Always smooths the edges between blocks. Busy scenes can stutter."
 			: "Fastest decoding, but a blockier picture.";
@@ -1042,6 +1057,26 @@ const char* RowNote(SettingsRowId row) {
 				"proxy " : "the proxy ") + proxy.host + ". Sign-in and the stream itself connect directly.";
 		return note.c_str();
 	}
+	case ROW_CONNECT: {
+		static std::string note;
+		EnterCriticalSection(&stateLock);
+		note = connectNote;
+		LeaveCriticalSection(&stateLock);
+		if (note.empty())
+			return "Link Steam, Epic Games, Ubisoft, Xbox, Battle.net, GOG or Gaijin to GeForce NOW by signing in on "
+				"your phone, so their games show up and start.";
+		return note.c_str();
+	}
+	case ROW_SYNC: {
+		static std::string note;
+		EnterCriticalSection(&stateLock);
+		note = syncNote;
+		LeaveCriticalSection(&stateLock);
+		if (note.empty())
+			return "Games you bought on Steam, Xbox, Ubisoft or another store you linked to GeForce NOW missing? Press A "
+				"to have GeForce NOW read those stores again. Link stores at play.geforcenow.com, Settings, Connections.";
+		return note.c_str();
+	}
 	case ROW_UPDATE:
 		if (!settings.checkUpdates)
 			return "Turn on Check for updates to look for new versions.";
@@ -1069,7 +1104,7 @@ const char* CategoryNote(int category) {
 	static const char* const notes[3] = {
 		"Picture size, frame rate and how much bandwidth the stream may use.",
 		"How the Xbox 360 decodes the video: speed against picture quality.",
-		"Your GeForce NOW login on this console, updates, logging and the API proxy.",
+		"Your GeForce NOW login, linked stores, updates, logging and the API proxy.",
 	};
 	return notes[category];
 }
@@ -1088,9 +1123,10 @@ void SettingsRow(SettingsRowId row, float y, bool on) {
 	} else if (row == ROW_UPDATE) {
 		bool ready = settings.checkUpdates && UpdateInstallable();
 		TextRight(x + w - 24, y + 17, ready ? LABEL_BOLD : LABEL, value.c_str(), ready ? ACCENT : MUTED);
-	} else if (row == ROW_BENCHMARK) {
+	} else if (row == ROW_BENCHMARK || row == ROW_SYNC || row == ROW_CONNECT) {
 		Shape(Box(x + w - 124, y + 14, 100, 36, 0x00000000, 8).Outline(2, ACCENT));
-		TextMiddle(x + w - 124, y + 32, 100, LABEL_BOLD, "Run", ACCENT);
+		TextMiddle(x + w - 124, y + 32, 100, LABEL_BOLD, row == ROW_SYNC ? "Sync" : row == ROW_CONNECT ? "Open" : "Run",
+			ACCENT);
 	} else if (row == ROW_SIGN_OUT) {
 		TextRight(x + w - 24, y + 17, LABEL, "Press A", on ? TEXT : MUTED);
 	} else {
@@ -1155,12 +1191,20 @@ void DrawSettings() {
 		Text(px + 36, 356, CAPS, eyebrow.c_str(), ACCENT, 3);
 		Text(px + 36, 386, TITLE, RowValue(current).c_str(), current == ROW_SIGN_OUT ? DANGER : TEXT);
 		float noteY = 460;
-		if ((current == ROW_RESOLUTION && settings.resolution == RES_1080) || (current == ROW_FPS && settings.fps == 60)) {
-			// A red badge: 1080p and 60 fps play, but the console can't keep up with them yet
-			float bw = TextWidth(CAPS, "EXPERIMENTAL") + 12 * 2 + 36;
-			Rect(px + 36, 456, bw, 36, DANGER_BG, 18);
-			Shape(Box(px + 36, 456, bw, 36, 0, 18).Outline(2, DANGER));
-			Text(px + 54, 465, CAPS, "EXPERIMENTAL", DANGER, 2);
+		// A red badge: 1080p and 60 fps play, but the console can't keep up with them yet. A green one on the choices
+		// that suit the console best.
+		bool experimental = (current == ROW_RESOLUTION && settings.resolution == RES_1080) ||
+			(current == ROW_FPS && settings.fps == 60);
+		bool recommended = (current == ROW_FPS && settings.fps == 30) ||
+			(current == ROW_THREADS && settings.decodeThreads == 4) ||
+			(current == ROW_DEBLOCKING && settings.deblocking == DEBLOCK_AUTO);
+		if (experimental || recommended) {
+			const char* label = experimental ? "EXPERIMENTAL" : "RECOMMENDED";
+			DWORD color = experimental ? DANGER : ACCENT;
+			float bw = TextWidth(CAPS, label) + 12 * 2 + 36;
+			Rect(px + 36, 456, bw, 36, experimental ? DANGER_BG : ACCENT_BG, 18);
+			Shape(Box(px + 36, 456, bw, 36, 0, 18).Outline(2, color));
+			Text(px + 54, 465, CAPS, label, color, 2);
 			noteY = 512;
 		}
 		TextWrapped(px + 36, noteY, pw - 72, LABEL, RowNote(current), MUTED, 32);
@@ -1190,6 +1234,54 @@ void VersionInfo() {
 	TextWrapped(98, 656, 300, SMALL, UpdateInstallable() ? "Install it from Account, or scan to download it yourself."
 		: "Scan to download it on your phone or PC, then copy it over this version.", MUTED, 28);
 	QrTile("https://" XENONNOW_RELEASES "/latest", 98, 752, 168);
+}
+
+// Connect account: the stores, each linked or not, picked with up and down
+void ConnectWindow(float fade) {
+	std::vector<std::string> linked;
+	EnterCriticalSection(&stateLock);
+	linked = linkedStores;
+	LeaveCriticalSection(&stateLock);
+	SetOpacity(fade);
+	Rect(0, 0, 1920, 1080, 0xA6000000);
+	const float w = 760, rowH = 72, h = 236 + CONNECT_COUNT * (rowH + 8), x = (1920 - w) / 2,
+		y = (1080 - h) / 2 + (1 - fade) * 30;
+	Shape(Box(x, y + 20, w, h, 0x8C000000, 20).Soft(60));
+	Shape(Box(x, y, w, h, SURFACE, 20).Outline(2, LINE));
+	Mark(x + 48, y + 48, 56);
+	Text(x + 124, y + 52, TITLE, "Connect an account", TEXT);
+	TextWrapped(x + 124, y + 108, w - 172, LABEL, "You'll sign in to the store on your phone. Its games then show up "
+		"in your library.", MUTED, 30);
+	for (int i = 0; i < CONNECT_COUNT; i++) {
+		float ry = y + 200 + i * (rowH + 8);
+		bool on = i == connectRow;
+		bool isLinked = false;
+		for (size_t s = 0; s < linked.size() && !isLinked; s++)
+			isLinked = linked[s] == CONNECT_STORES[i];
+		Shape(Box(x + 48, ry, w - 96, rowH, SURFACE2, 10).Outline(on ? 3.0f : 0.0f, ACCENT));
+		Text(x + 76, ry + 21, LABEL_BOLD, StoreName(CONNECT_STORES[i]).c_str(), TEXT);
+		TextRight(x + w - 76, ry + 21, LABEL, isLinked ? "Connected" : "Not connected", isLinked ? ACCENT : MUTED);
+	}
+	SetOpacity(1);
+}
+
+// The store's sign-in page as a QR code while the worker waits for GeForce NOW to list the link
+void DrawLink(const std::string& store, const std::string& url, const std::string& line) {
+	Background(560, -420);
+	const float cx = 260, cw = 1400, cy = 200, ch = 640;
+	Shape(Box(cx, cy, cw, ch, SURFACE, 20).Outline(2, LINE));
+	const float side = 560;
+	QrTile(url.c_str(), cx + cw - 60 - side, cy + 60, side);
+	float tw = cw - 60 - side - 60 - 64;
+	std::string title = "Connect " + store;
+	Text(cx + 64, cy + 60, TITLE, title.c_str(), TEXT);
+	std::string steps[3] = { "1   Scan the code with your phone",
+		"2   Sign in to " + store + " and allow GeForce NOW", "3   Your phone then shows a page that can't load: that's fine, this screen moves on by itself" };
+	for (int i = 0; i < 3; i++)
+		TextWrapped(cx + 64, cy + 150 + i * 90, tw, LABEL, steps[i].c_str(), TEXT, 30);
+	TextWrapped(cx + 64, cy + 450, tw, LABEL, line.c_str(), MUTED, 30);
+	static const char* const hints[] = { "B", "Cancel" };
+	HintBar(hints, 1);
 }
 
 // ---- The browsing screen ----
@@ -1240,6 +1332,11 @@ void DrawBrowse() {
 		HintBar(hints, 2);
 		break;
 	}
+	case FOCUS_CONNECT: {
+		static const char* const hints[] = { "A", "Connect", "B", "Close" };
+		HintBar(hints, 2);
+		break;
+	}
 	default: {
 		char position[32] = "";
 		if (tab == TAB_LIBRARY || tab == TAB_ALL) {
@@ -1259,6 +1356,10 @@ void DrawBrowse() {
 		Dialog(title.c_str(), "XenonNow downloads it from GitHub and restarts. Your login and settings stay.",
 			"Not now", "Update", updateRow, updateFade.value, false, true);
 	}
+	static Anim connectFade;
+	connectFade.To(focus == FOCUS_CONNECT ? 1.0f : 0.0f, 16);
+	if (connectFade.value > 0.01f)
+		ConnectWindow(connectFade.value);
 	quitFade.To(focus == FOCUS_QUIT ? 1.0f : 0.0f, 16);
 	if (quitFade.value > 0.01f)
 		Dialog("Quit XenonNow?", "You'll go back to the Xbox dashboard. You stay signed in for next time.", "Stay",
@@ -1323,34 +1424,49 @@ void DrawSignIn(const char* url, const char* userCode, const char* line, const s
 		account.erase(account.find(" ("));
 	std::string step = "3   Sign in with your " + account + " account";
 	Text(cx + 64, cy + 386, LABEL, Fit(LABEL, step, cx + cw - 64 - 320 - 40 - (cx + 64)).c_str(), MUTED);
-	// Which login the code is for: NVIDIA, or a GeForce NOW partner where one runs the service (ABYA in Brazil...)
-	if (logins.size() > 1) {
-		const float py = cy + 560 + 32, pw = 900, px = (1920 - pw) / 2;
-		Shape(Box(px, py, pw, 72, SURFACE, 36).Outline(2, LINE));
-		TextMiddle(px + 8, py + 36, 56, LABEL_BOLD, "\xE2\x80\xB9", MUTED);
-		TextMiddle(px + pw - 64, py + 36, 56, LABEL_BOLD, "\xE2\x80\xBA", MUTED);
-		// The login's name, then which of how many, or NVIDIA's suggestion for this country
-		char position[48];
-		if (choice == recommended && choice != 0)
-			strcpy(position, "suggested for your country");
-		else
-			_snprintf(position, sizeof(position), "login %d of %u", choice + 1, (unsigned)logins.size());
-		position[sizeof(position) - 1] = 0;
-		std::string name = Fit(LABEL_BOLD, logins[choice], pw - 200 - TextWidth(SMALL, position));
-		float nameW = TextWidth(LABEL_BOLD, name.c_str()), gap = 20, posW = TextWidth(SMALL, position);
-		float left = px + (pw - nameW - gap - posW) / 2;
-		TextMiddle(left, py + 36, nameW, LABEL_BOLD, name.c_str(), TEXT);
-		TextMiddle(left + nameW + gap, py + 38, posW, SMALL, position, choice == recommended && choice ? ACCENT : DIM);
-	}
+	(void)recommended;
 	Spinner(cx + 80, cy + 476, 14);
 	Text(cx + 112, cy + 465, BODY, line, MUTED);
 	if (logins.size() > 1) {
-		static const char* const hints[] = { "LEFT/RIGHT", "Change login", "BACK", "Quit" };
+		static const char* const hints[] = { "B", "Change login", "BACK", "Quit" };
 		HintBar(hints, 2);
 	} else {
 		static const char* const hints[] = { "BACK", "Quit" };
 		HintBar(hints, 1);
 	}
+}
+
+// Before the code: which login to sign in with. NVIDIA, or a GeForce NOW partner where one runs the service in the
+// player's country (ABYA in Brazil...), each with its own accounts.
+void DrawProviderPicker(const std::vector<std::string>& logins, int choice, int recommended) {
+	Background(560, -420);
+	Shape(Box(1300, 700, 700, 700, Alpha(0xFF1F8A6A, 0.2f), 350).Soft(300));
+	Logo((1920 - LogoWidth(true)) / 2, 120, true);
+	const float pw = 900, px = (1920 - pw) / 2;
+	TextCentered(0, 270, 1920, TITLE, "How do you sign in to GeForce NOW?", TEXT);
+	TextCentered(0, 330, 1920, LABEL, "Most people use NVIDIA. Pick a partner only if your account is with them.",
+		MUTED);
+	// Up to seven rows, scrolled to keep the choice in view
+	const int visible = 7;
+	const float rowH = 72, gap = 10, top = 400;
+	int count = (int)logins.size();
+	int first = choice - visible / 2;
+	if (first > count - visible)
+		first = count - visible;
+	if (first < 0)
+		first = 0;
+	for (int i = first; i < count && i < first + visible; i++) {
+		float y = top + (i - first) * (rowH + gap);
+		bool on = i == choice;
+		Shape(Box(px, y, pw, rowH, on ? SURFACE2 : SURFACE, 12).Outline(on ? 3.0f : 2.0f, on ? ACCENT : LINE));
+		const char* tag = i == recommended && i != 0 ? "Suggested for your country" : nullptr;
+		float tagW = tag ? TextWidth(SMALL, tag) + 24 : 0;
+		Text(px + 32, y + 21, LABEL_BOLD, Fit(LABEL_BOLD, logins[i], pw - 64 - tagW).c_str(), TEXT);
+		if (tag)
+			TextRight(px + pw - 32, y + 25, SMALL, tag, ACCENT);
+	}
+	static const char* const hints[] = { "A", "Sign in", "BACK", "Quit" };
+	HintBar(hints, 2);
 }
 
 void DrawStatus(const char* status) {
@@ -1795,6 +1911,18 @@ void SettingsInput(WORD pressed) {
 		FinishMenu(MENU_SIGN_OUT);
 		return;
 	}
+	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_CONNECT) {
+		SaveSettings();
+		connectRow = 0;
+		focus = FOCUS_CONNECT;
+		return;
+	}
+	// The menu comes back on this row with the result in its note
+	if ((pressed & XINPUT_GAMEPAD_A) && row == ROW_SYNC) {
+		SaveSettings();
+		FinishMenu(MENU_SYNC);
+		return;
+	}
 	if (pressed & XINPUT_GAMEPAD_B) {
 		SaveSettings();
 		focus = FOCUS_CATEGORIES;
@@ -1912,6 +2040,21 @@ void HomeInput(WORD pressed) {
 }
 
 void BrowseInput(WORD pressed) {
+	if (focus == FOCUS_CONNECT) {
+		if (pressed & XINPUT_GAMEPAD_DPAD_UP)
+			connectRow = (connectRow + CONNECT_COUNT - 1) % CONNECT_COUNT;
+		if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)
+			connectRow = (connectRow + 1) % CONNECT_COUNT;
+		if (pressed & XINPUT_GAMEPAD_A) {
+			// Back on the Connect account row afterwards, with what happened in its note
+			focus = FOCUS_ROWS;
+			menuResult.store = CONNECT_STORES[connectRow];
+			FinishMenu(MENU_CONNECT);
+		} else if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK)) {
+			focus = FOCUS_ROWS;
+		}
+		return;
+	}
 	if (focus == FOCUS_UPDATE) {
 		if (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))
 			updateRow ^= 1;
@@ -2213,7 +2356,20 @@ void UiFrame() {
 			choiceCopy = providerChoice;
 			recommendedCopy = providerRecommended;
 			LeaveCriticalSection(&stateLock);
-			if (codeCopy[0])
+			std::string store, url, line;
+			EnterCriticalSection(&stateLock);
+			store = linkStore;
+			url = linkUrl;
+			line = linkLine;
+			LeaveCriticalSection(&stateLock);
+			EnterCriticalSection(&stateLock);
+			bool picking = pickingProvider;
+			LeaveCriticalSection(&stateLock);
+			if (picking)
+				DrawProviderPicker(loginsCopy, choiceCopy, recommendedCopy);
+			else if (!url.empty())
+				DrawLink(store, url, line);
+			else if (codeCopy[0])
 				DrawSignIn(urlCopy, codeCopy, statusCopy, loginsCopy, choiceCopy, recommendedCopy);
 			else
 				DrawStatus(statusCopy);
@@ -2268,12 +2424,73 @@ void UiShowCode(const char* url, const char* text) {
 	LeaveCriticalSection(&stateLock);
 }
 
+std::string UiStoreName(const std::string& store) {
+	return StoreName(store);
+}
+
+void UiSetLinkedStores(const std::vector<std::string>& stores) {
+	EnterCriticalSection(&stateLock);
+	linkedStores = stores;
+	LeaveCriticalSection(&stateLock);
+}
+
+void UiSetConnectNote(const std::string& note) {
+	EnterCriticalSection(&stateLock);
+	connectNote = note;
+	LeaveCriticalSection(&stateLock);
+}
+
+void UiShowLink(const std::string& storeName, const std::string& url, const std::string& line) {
+	EnterCriticalSection(&stateLock);
+	if (linkUrl.empty())
+		linkCancelled = false;
+	linkStore = storeName;
+	linkUrl = url;
+	linkLine = line;
+	LeaveCriticalSection(&stateLock);
+}
+
+bool UiLinkCancelled() {
+	return linkCancelled;
+}
+
+void UiSetSyncNote(const std::string& note) {
+	EnterCriticalSection(&stateLock);
+	syncNote = note;
+	LeaveCriticalSection(&stateLock);
+}
+
 void UiSetProviders(const std::vector<std::string>& names, int selected, int recommended) {
 	EnterCriticalSection(&stateLock);
 	providerNames = names;
 	providerChoice = selected;
 	providerRecommended = recommended;
 	LeaveCriticalSection(&stateLock);
+}
+
+int UiPickProvider(const std::vector<std::string>& names, int selected, int recommended) {
+	EnterCriticalSection(&stateLock);
+	providerNames = names;
+	providerChoice = selected;
+	providerRecommended = recommended;
+	providerPicked = false;
+	codeBack = false;
+	pickingProvider = true;
+	LeaveCriticalSection(&stateLock);
+	while (!providerPicked && !g_quitRequested)
+		Sleep(50);
+	EnterCriticalSection(&stateLock);
+	pickingProvider = false;
+	int choice = providerPicked ? providerChoice : -1;
+	LeaveCriticalSection(&stateLock);
+	return choice;
+}
+
+bool UiCodeBack() {
+	if (!codeBack)
+		return false;
+	codeBack = false;
+	return true;
 }
 
 int UiProviderChoice() {
@@ -2379,12 +2596,28 @@ void UiInput(const XINPUT_GAMEPAD& pad) {
 		repeatedAt = now;
 	}
 	lastButtons = buttons;
-	// Left/right on the sign-in screen picks the login (NVIDIA or a partner); the worker then asks for a new code
-	if (!menuActive && (pressed & (XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT))) {
+	// The login list: up and down, A signs in with it. B on the code screen goes back to the list.
+	if (!menuActive && pressed) {
 		EnterCriticalSection(&stateLock);
 		int count = (int)providerNames.size();
-		if (code[0] && count > 1)
-			providerChoice = (providerChoice + ((pressed & XINPUT_GAMEPAD_DPAD_RIGHT) ? 1 : count - 1)) % count;
+		if (pickingProvider && count) {
+			if (pressed & XINPUT_GAMEPAD_DPAD_UP)
+				providerChoice = (providerChoice + count - 1) % count;
+			if (pressed & XINPUT_GAMEPAD_DPAD_DOWN)
+				providerChoice = (providerChoice + 1) % count;
+			if (pressed & XINPUT_GAMEPAD_A) {
+				pickingProvider = false;
+				providerPicked = true;
+			}
+		} else if (code[0] && count > 1 && (pressed & XINPUT_GAMEPAD_B)) {
+			codeBack = true;
+		}
+		LeaveCriticalSection(&stateLock);
+	}
+	if (!menuActive && (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_BACK))) {
+		EnterCriticalSection(&stateLock);
+		if (!linkUrl.empty())
+			linkCancelled = true;
 		LeaveCriticalSection(&stateLock);
 	}
 	if (!menuActive || !pressed)

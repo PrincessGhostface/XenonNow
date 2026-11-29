@@ -6,11 +6,38 @@
 
 namespace {
 
-// Versions 1-6 at level M: all codewords, error correction codewords per block, blocks
-const int TOTAL_CODEWORDS[7] = { 0, 26, 44, 70, 100, 134, 172 };
-const int EC_PER_BLOCK[7] = { 0, 10, 16, 26, 18, 24, 16 };
-const int BLOCKS[7] = { 0, 1, 1, 1, 2, 2, 4 };
-const int ALIGNMENT[7] = { 0, 0, 18, 22, 26, 30, 34 };    // the second alignment coordinate (the first is 6)
+// Versions 1-40 at level L: error correction codewords per block, and blocks (ISO/IEC 18004 table 9)
+const int MAX_VERSION = 40;
+const int EC_PER_BLOCK[MAX_VERSION + 1] = { 0, 7, 10, 15, 20, 26, 18, 20, 24, 30, 18, 20, 24, 26, 30, 22, 24, 28, 30,
+	28, 28, 28, 28, 30, 30, 26, 28, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30, 30 };
+const int BLOCKS[MAX_VERSION + 1] = { 0, 1, 1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 4, 6, 6, 6, 6, 7, 8, 8, 9, 9, 10, 12, 12,
+	12, 13, 14, 15, 16, 17, 18, 19, 19, 20, 21, 22, 24, 25 };
+
+// All codewords: the modules left for data and error correction, over 8
+int TotalCodewords(int version) {
+	int modules = (16 * version + 128) * version + 64;
+	if (version >= 2) {
+		int align = version / 7 + 2;
+		modules -= (25 * align - 10) * align - 55;
+		if (version >= 7)
+			modules -= 36;
+	}
+	return modules / 8;
+}
+
+// The alignment patterns' centers on each axis: 6, then evenly spaced up to size - 7
+std::vector<int> AlignmentPositions(int version) {
+	std::vector<int> positions;
+	if (version < 2)
+		return positions;
+	int count = version / 7 + 2;
+	int step = version == 32 ? 26 : (version * 4 + count * 2 + 1) / (count * 2 - 2) * 2;
+	positions.resize(count);
+	positions[0] = 6;
+	for (int i = count - 1, at = version * 4 + 10; i >= 1; i--, at -= step)
+		positions[i] = at;
+	return positions;
+}
 
 struct Grid {
 	int size;
@@ -78,8 +105,24 @@ void Alignment(Grid& g, int cx, int cy) {
 		}
 }
 
+// From version 7 on: the version number with its BCH bits, in two 6x3 blocks by the finders
+void VersionBits(Grid& g, int version) {
+	if (version < 7)
+		return;
+	int rem = version;
+	for (int i = 0; i < 12; i++)
+		rem = (rem << 1) ^ ((rem >> 11) * 0x1F25);
+	int bits = (version << 12) | rem;
+	for (int i = 0; i < 18; i++) {
+		bool bit = ((bits >> i) & 1) != 0;
+		int a = g.size - 11 + i % 3, b = i / 3;
+		g.Set(a, b, bit);
+		g.Set(b, a, bit);
+	}
+}
+
 void FormatBits(Grid& g, int mask) {
-	int data = (0 << 3) | mask;    // level M is 00
+	int data = (1 << 3) | mask;    // level L is 01
 	int rem = data;
 	for (int i = 0; i < 10; i++)
 		rem = (rem << 1) ^ ((rem >> 9) * 0x537);
@@ -147,20 +190,24 @@ int Penalty(const Grid& g) {
 
 bool QrEncode(const std::string& text, std::vector<bool>& dark, int& size) {
 	int version = 0;
-	for (int v = 1; v <= 6 && !version; v++) {
-		int dataCodewords = TOTAL_CODEWORDS[v] - EC_PER_BLOCK[v] * BLOCKS[v];
-		if (4 + 8 + 8 * (int)text.size() <= dataCodewords * 8)
+	for (int v = 1; v <= MAX_VERSION && !version; v++) {
+		int dataCodewords = TotalCodewords(v) - EC_PER_BLOCK[v] * BLOCKS[v];
+		// The length takes 8 bits up to version 9, 16 after
+		if (4 + (v < 10 ? 8 : 16) + 8 * (int)text.size() <= dataCodewords * 8)
 			version = v;
 	}
 	if (!version)
 		return false;
-	int dataCodewords = TOTAL_CODEWORDS[version] - EC_PER_BLOCK[version] * BLOCKS[version];
+	int total = TotalCodewords(version);
+	int dataCodewords = total - EC_PER_BLOCK[version] * BLOCKS[version];
 
 	// The data: byte mode, the length, the bytes, a terminator, then padding
 	std::vector<bool> bits;
-	int header = (0x4 << 8) | (int)text.size();
-	for (int i = 11; i >= 0; i--)
-		bits.push_back(((header >> i) & 1) != 0);
+	int lengthBits = version < 10 ? 8 : 16;
+	for (int i = 3; i >= 0; i--)
+		bits.push_back(((0x4 >> i) & 1) != 0);
+	for (int i = lengthBits - 1; i >= 0; i--)
+		bits.push_back((((int)text.size() >> i) & 1) != 0);
 	for (size_t c = 0; c < text.size(); c++)
 		for (int i = 7; i >= 0; i--)
 			bits.push_back((((unsigned char)text[c] >> i) & 1) != 0);
@@ -180,8 +227,8 @@ bool QrEncode(const std::string& text, std::vector<bool>& dark, int& size) {
 
 	// Blocks with their error correction, interleaved
 	int blocks = BLOCKS[version], ecLength = EC_PER_BLOCK[version];
-	int shortBlocks = blocks - TOTAL_CODEWORDS[version] % blocks;
-	int shortLength = TOTAL_CODEWORDS[version] / blocks;
+	int shortBlocks = blocks - total % blocks;
+	int shortLength = total / blocks;
 	std::vector<int> divisor = Divisor(ecLength);
 	std::vector<std::vector<int> > parts;
 	for (int i = 0, at = 0; i < blocks; i++) {
@@ -212,9 +259,14 @@ bool QrEncode(const std::string& text, std::vector<bool>& dark, int& size) {
 	Finder(g, 3, 3);
 	Finder(g, g.size - 4, 3);
 	Finder(g, 3, g.size - 4);
-	if (ALIGNMENT[version])
-		Alignment(g, ALIGNMENT[version], ALIGNMENT[version]);
+	// Alignment patterns everywhere on the grid of positions except over the three finders
+	std::vector<int> align = AlignmentPositions(version);
+	for (size_t i = 0; i < align.size(); i++)
+		for (size_t j = 0; j < align.size(); j++)
+			if (!((i == 0 && j == 0) || (i == 0 && j == align.size() - 1) || (i == align.size() - 1 && j == 0)))
+				Alignment(g, align[i], align[j]);
 	FormatBits(g, 0);    // reserves the format areas; redrawn with the chosen mask
+	VersionBits(g, version);
 
 	// The codewords, two columns at a time from the bottom right, up and down in turn
 	size_t bit = 0;
