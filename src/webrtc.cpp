@@ -324,6 +324,9 @@ void HandleStun(Media* m, const unsigned char* p, size_t length, const sockaddr_
 		}
 		if (!m->iceConnected) {
 			m->iceConnected = true;
+			// The address that answered is the one the stream uses: checks can go to several in turn (gfn.cpp), and an
+			// answer to an earlier one can arrive after the target moved on
+			m->target = from;
 			Log("ICE connected after %u checks, %u ms, the server sees us at %u.%u.%u.%u:%u", m->checksSent, Ms() - m->iceStart,
 				mapped.S_un.S_un_b.s_b1, mapped.S_un.S_un_b.s_b2, mapped.S_un.S_un_b.s_b3, mapped.S_un.S_un_b.s_b4, mappedPort);
 		}

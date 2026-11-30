@@ -785,10 +785,15 @@ std::string ConnectStore(const std::string& jwt, const std::string& vpcId, const
 	if (CatalogFetch(jwt, vpcId, true, 2000, fresh, error))
 		library.swap(fresh);
 	char count[160];
-	_snprintf(count, sizeof(count), " Your library has %u games (%u before). If some are missing, use Sync library "
-		"in a few minutes.", (unsigned int)library.size(), (unsigned int)had);
+	_snprintf(count, sizeof(count), " Your library has %u games (%u before).", (unsigned int)library.size(),
+		(unsigned int)had);
 	count[sizeof(count) - 1] = 0;
-	return name + " is connected." + count;
+	// Nothing new: still importing, or the store's games are private (then only a new link after fixing that helps)
+	if (library.size() <= had)
+		return name + " is connected." + count + " No new games came in yet: use Sync library in a few minutes. Still "
+			"none? Check your " + name + " privacy settings" + (store == "STEAM" ? " (Game details Public)" : "") +
+			", then connect it again.";
+	return name + " is connected." + count + " If some are missing, use Sync library in a few minutes.";
 }
 
 // "Steam, Xbox and Ubisoft"
@@ -1294,6 +1299,31 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 		media = nullptr;
 		return false;
 	}
+	// Where ICE checks go: the signalling host on the offer's port, then the offer's own candidates. Some cloud PCs
+	// (an ABYA one in issue #3) only answer on a candidate's address or port, so the checks take turns until one answers.
+	std::vector<IN_ADDR> targetAddresses(1, server);
+	std::vector<int> targetPorts(1, offer.port);
+	for (size_t p = 0; p < sig.offer.size();) {
+		size_t end = sig.offer.find('\n', p);
+		std::string line = sig.offer.substr(p, end == std::string::npos ? std::string::npos : end - p);
+		IN_ADDR address;
+		int port;
+		if (line.compare(0, 2, "a=") == 0 && ParseCandidate(line.substr(2), address, port)) {
+			bool seen = false;
+			for (size_t t = 0; t < targetAddresses.size(); t++)
+				seen = seen || (targetAddresses[t].s_addr == address.s_addr && targetPorts[t] == port);
+			if (!seen) {
+				targetAddresses.push_back(address);
+				targetPorts.push_back(port);
+				Log("Offer candidate: %s:%d", AddressText(address).c_str(), port);
+			}
+		}
+		if (end == std::string::npos)
+			break;
+		p = end + 1;
+	}
+	size_t targetAt = 0;
+	DWORD targetSince = Ms();
 	Log("ICE checks to %s:%d", AddressText(server).c_str(), offer.port);
 	MediaSetTarget(media, server, offer.port);
 	UiSetStatus("Connecting the stream");
@@ -1332,7 +1362,18 @@ bool RunMedia(Signaling& sig, const std::string& host, Media*& media) {
 			if (!MediaIceConnected(media) && ParseCandidate(candidate, address, port)) {
 				Log("ICE checks to %s:%d instead", AddressText(address).c_str(), port);
 				MediaSetTarget(media, address, port);
+				// The trickled one joins the turns, starting now
+				targetAddresses.push_back(address);
+				targetPorts.push_back(port);
+				targetAt = targetAddresses.size() - 1;
+				targetSince = Ms();
 			}
+		}
+		// No answer yet: the next address gets the checks for a while
+		if (!MediaIceConnected(media) && targetAddresses.size() > 1 && Ms() - targetSince >= 1000) {
+			targetAt = (targetAt + 1) % targetAddresses.size();
+			targetSince = Ms();
+			MediaSetTarget(media, targetAddresses[targetAt], targetPorts[targetAt]);
 		}
 		if (MediaDtlsConnected(media) && !connectedAt) {
 			connectedAt = Ms();
@@ -1542,15 +1583,38 @@ void GfnRun() {
 		Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
 			streamWidth, streamHeight, settings.fps, settings.maxKbps);
 		std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
-		if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
-			SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
-			Log("Session request failed: %s", error.c_str());
-			return UiSetStatus("The session request failed, see the log. Press A for the game list.");
+		// A timeout or a busy server (408, 429, 5xx) is temporary: ask twice more, as OpenNOW does, before giving up.
+		bool transient = false;
+		for (int attempt = 0; attempt < 3; attempt++) {
+			if (attempt > 0) {
+				Log("Session request: HTTP %d, asking again", response.status);
+				Sleep(attempt == 1 ? 250 : 750);
+			}
+			if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
+				SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
+				Log("Session request failed: %s", error.c_str());
+				return UiSetStatus("The session request failed, see the log. Press A for the game list.");
+			}
+			int s = response.status;
+			transient = s == 408 || s == 429 || s == 500 || s == 502 || s == 503 || s == 504;
+			if (!transient)
+				break;
 		}
 		reply = JsonParse(response.body);
 		sessionId = JsonString(JsonGet(reply, "session"), "sessionId");
 		if (response.status != 200 || JsonNumber(JsonGet(reply, "requestStatus"), "statusCode") != 1 || sessionId.empty()) {
 			Log("Session refused: HTTP %d %s", response.status, StatusText(reply).c_str());
+			// A reply that isn't the usual JSON comes from a gateway: its start says which one and why.
+			if (!JsonGet(reply, "requestStatus"))
+				Log("Session reply: %.200s", response.body.c_str());
+			if (transient) {
+				JsonFree(reply);
+				char busy[200];
+				_snprintf(busy, sizeof(busy), "GeForce NOW timed out or is busy (HTTP %d). Press A for the game list, "
+					"then try again in a minute.", response.status);
+				busy[sizeof(busy) - 1] = 0;
+				return UiSetStatus(busy);
+			}
 			// The reason on screen too: players can't see the log. A game from All games that isn't in the library is
 			// the usual cause.
 			std::string reason = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
@@ -1587,6 +1651,10 @@ void GfnRun() {
 	std::vector<std::string> answeredAds;
 	// Free queues can take an hour: wait until the cloud PC is ready, Back gives up
 	DWORD queueDeadline = Ms() + 2 * 60 * 60 * 1000;
+	// The queue's own pace: where it was first seen and when. seatSetupEta is only the setup once it's our turn (about a
+	// minute at any place in the queue), so the wait is estimated from how fast the place goes down.
+	DWORD queueSince = 0, paceSince = 0;
+	int paceFrom = 0;
 	for (int attempt = 0; !g_quitRequested && (LONG)(queueDeadline - Ms()) > 0; attempt++) {
 		if (!HttpRequest("GET", base + "/v2/session/" + sessionId, CloudMatchHeaders(tokens, clientId), "",
 			nullptr, response, error)) {
@@ -1599,10 +1667,15 @@ void GfnRun() {
 		if (response.status != 200 || !session) {
 			Log("Poll: HTTP %d %s", response.status, StatusText(reply).c_str());
 			pollError = JsonString(JsonGet(reply, "requestStatus"), "statusDescription");
+			if (!JsonGet(reply, "requestStatus"))
+				Log("Poll reply: %.200s", response.body.c_str());
 			JsonFree(reply);
-			if (response.status < 500)
+			// A timeout or a busy server (408, 425, 429, 5xx) is temporary: keep the place in the queue and ask again.
+			// Giving up here ended a 30 minute wait over one gateway timeout.
+			int s = response.status;
+			if (s != 408 && s != 425 && s != 429 && s < 500)
 				break;
-			Sleep(5000);
+			Sleep(s >= 500 ? 5000 : 2000);
 			continue;
 		}
 		// An answer that isn't a success ends the wait, as in OpenNOW: the session is over
@@ -1617,20 +1690,39 @@ void GfnRun() {
 		Json* seat = JsonGet(session, "seatSetupInfo");
 		AnswerQueueAds(tokens, sessionId, clientId, session, answeredAds);
 		int position = (int)JsonNumber(seat, "queuePosition", 0);
-		int minutes = (int)((JsonNumber(seat, "seatSetupEta", 0) + 59999) / 60000);
 		char line[200];
-		if (position > 0 && minutes > 0)
-			_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d, about %d min\nBACK gives up", position,
-				minutes);
-		else if (position > 0)
-			_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d\nBACK gives up", position);
-		else
+		int estimate = 0;
+		if (position > 0) {
+			DWORD now = Ms();
+			if (!queueSince)
+				queueSince = now;
+			// Moved back (or first seen): the pace is measured from here
+			if (!paceFrom || position > paceFrom) {
+				paceFrom = position;
+				paceSince = now;
+			}
+			// An estimate once the queue has moved a few places over a minute or more: places left at the pace so far
+			int moved = paceFrom - position;
+			DWORD paceMs = now - paceSince;
+			if (moved >= 3 && paceMs >= 60000)
+				estimate = (int)(((double)position * paceMs / moved + 59999) / 60000);
+			int waited = (int)((now - queueSince) / 60000);
+			char waiting[48] = "";
+			if (waited > 0)
+				_snprintf(waiting, sizeof(waiting), estimate ? " (waiting %d min)" : ", waiting %d min", waited);
+			waiting[sizeof(waiting) - 1] = 0;
+			if (estimate)
+				_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d, about %d min%s\nBACK gives up",
+					position, estimate, waiting);
+			else
+				_snprintf(line, sizeof(line), "In the queue for a cloud PC: number %d%s\nBACK gives up", position, waiting);
+		} else
 			_snprintf(line, sizeof(line), "Getting a cloud PC ready");
 		line[sizeof(line) - 1] = 0;
 		UiSetStatus(line);
 		if (attempt % 5 == 0 || status == 2 || status == 3)
-			Log("Poll: status %d, queue %s, eta %s ms", status, JsonString(seat, "queuePosition", "?").c_str(),
-				JsonString(seat, "seatSetupEta", "?").c_str());
+			Log("Poll: status %d, queue %s, eta %s ms, estimate %d min", status, JsonString(seat, "queuePosition",
+				"?").c_str(), JsonString(seat, "seatSetupEta", "?").c_str(), estimate);
 		if (status == 2 || status == 3) {
 			std::string host, path;
 			if (SignalingTarget(session, host, path) && SignalingOpen(sig, host, path, sessionId)) {
