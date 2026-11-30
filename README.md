@@ -143,4 +143,5 @@ XenonNow's own code is under the [MIT License](LICENSE). The third-party code be
 - The API proxy follows OpenNOW's session proxy (MIT)
 - Sync library uses the same account linking requests as OpenNOW's game account connections (MIT)
 - On Alliance partners, keyframes are also asked for over signalling, as [OpenNOW-4Handhelds](https://github.com/OpenCloudGaming/OpenNOW-4Handhelds) by dpadGuy does (MIT)
+- The HTTP reply fixes (chunk sizes, the 32 MB reply cap, redirect URLs) come from [Rainbow98glitch](https://github.com/Rainbow98glitch)'s code review in [#2](https://github.com/PrincessGhostface/XenonNow/issues/2)
 - Inter 4.1 and Sora (SIL Open Font License 1.1, `licenses/`), baked into `src/ui_fonts.h` by `tools/build_fonts.py`
