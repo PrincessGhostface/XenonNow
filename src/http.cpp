@@ -52,7 +52,8 @@ static std::string Dechunk(const std::string& body, bool& complete) {
 			complete = true;
 			break;
 		}
-		if (p + size > body.size())
+		// Compared with what's left, so a huge chunk size can't wrap p + size on the 32-bit build
+		if (size > body.size() - p)
 			break;
 		out.append(body, p, size);
 		p += size + 2;
@@ -66,6 +67,10 @@ namespace {
 // take turns
 CRITICAL_SECTION lock;
 Proxy proxy;    // under lock
+
+// No reply here is bigger than the XEX (16 MB at most): a server that keeps sending would otherwise fill the console's
+// memory
+const size_t MAX_REPLY = 32 * 1024 * 1024;
 
 bool EndsWith(const std::string& text, const char* end) {
 	size_t n = strlen(end);
@@ -120,6 +125,11 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 		if (read <= 0)
 			break;
 		raw.append(buffer, read);
+		if (raw.size() > MAX_REPLY) {
+			error = "the reply from " + host + " is too big";
+			TlsClose(connection);
+			return false;
+		}
 		if (progress)
 			progress(raw.size());
 	}
@@ -137,7 +147,7 @@ bool Request(const char* method, const std::string& url, const std::vector<std::
 	response.location.clear();
 	size_t location = head.find("\r\nlocation:");
 	if (location != std::string::npos) {
-		size_t start = original.find_first_not_of(' ', location + 12), end = original.find("\r\n", location + 2);
+		size_t start = original.find_first_not_of(' ', location + 11), end = original.find("\r\n", location + 2);
 		if (start != std::string::npos && start < end)
 			response.location = original.substr(start, end == std::string::npos ? std::string::npos : end - start);
 	}
