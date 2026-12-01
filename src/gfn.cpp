@@ -1639,6 +1639,9 @@ void GfnRun() {
 		JsonFree(reply);
 		Log("Session %.8s created", sessionId.c_str());
 	}
+	// Remembered from the start: leaving through the Guide button kills XenonNow before the end below, and the next
+	// launch has to find this session to resume or end it. A new one is refused (HTTP 403) while it runs.
+	RememberSession(sessionId, base, appId);
 
 	Signaling sig;
 	sig.ws = nullptr;
