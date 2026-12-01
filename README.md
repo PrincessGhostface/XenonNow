@@ -39,8 +39,10 @@ in software, with (half) hand-written VMX128 code for the hottest parts of the d
   on Home with RESUME on its page. Starting a different game asks before it ends the running one.
 - **Mouse and keyboard:** for games and launchers that need them, Back + Start opens a menu with a stick-driven
   mouse cursor and an on-screen keyboard.
-- **Settings:** resolution, frame rate, max bitrate, deblocking (Auto skips it while the console falls behind),
-  decoder threads and detailed logging for bug reports.
+- **Settings:** resolution, frame rate, max bitrate, server, deblocking (Auto skips it while the console falls
+  behind), decoder threads and detailed logging for bug reports.
+- **Server picker:** Settings → Stream → Server is Auto (GeForce NOW picks the nearest) or one of the regions your
+  login's provider lists, NVIDIA's or an Alliance partner's.
 - **API proxy:** for countries GeForce NOW doesn't serve, as in OpenNOW. Add a line `proxy=host:port` to
   `settings.txt` in the XenonNow folder (`socks5://host:port` and `user:password@host:port` work too) and turn on
   Settings → Account → API proxy. The game lists and starting games go through the proxy; sign-in and the stream
@@ -141,6 +143,7 @@ XenonNow's own code is under the [MIT License](LICENSE). The third-party code be
 - libopus 1.5.2 (BSD-3), with `tools/opus-1.5.2-c89.patch`
 - Protocol details follow OpenNOW-vita (MPL-2.0)
 - The API proxy follows OpenNOW's session proxy (MIT)
+- The server picker reads the regions as [OpenNOW-4Handhelds](https://github.com/OpenCloudGaming/OpenNOW-4Handhelds) does (MIT)
 - Sync library uses the same account linking requests as OpenNOW's game account connections (MIT)
 - On Alliance partners, keyframes are also asked for over signalling, as [OpenNOW-4Handhelds](https://github.com/OpenCloudGaming/OpenNOW-4Handhelds) by dpadGuy does (MIT)
 - The HTTP reply fixes (chunk sizes, the 32 MB reply cap, redirect URLs) come from [Rainbow98glitch](https://github.com/Rainbow98glitch)'s code review in [#2](https://github.com/PrincessGhostface/XenonNow/issues/2)
