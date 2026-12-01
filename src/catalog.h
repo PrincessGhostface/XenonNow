@@ -51,9 +51,15 @@ bool CatalogLinkUrl(const std::string& jwt, const std::string& store, const std:
 // The picture as a JPEG this many pixels wide: NVIDIA's image server scales and converts it
 std::string CatalogImageUrl(const std::string& art, int width);
 
+// A server region the provider offers (serverInfo's metaData): its name and its CloudMatch, without a trailing slash
+struct Region {
+	std::string name, url;
+};
+
 // The account's "VPC id" the catalog needs, from serverInfo on the provider's servers (base, no trailing slash: NVIDIA's
-// CloudMatch, or a partner's like ABYA's, whose ids differ). jwt is the token sent as "GFNJWT <jwt>".
-std::string CatalogVpcId(const std::string& jwt, const std::string& base);
+// CloudMatch, or a partner's like ABYA's, whose ids differ). jwt is the token sent as "GFNJWT <jwt>". regions, when
+// given, gets the regions the same reply lists, in its order (empty when it lists none).
+std::string CatalogVpcId(const std::string& jwt, const std::string& base, std::vector<Region>* regions = nullptr);
 
 // Up to maxGames titles: the account's library (ownedOnly, most recently played first) or the whole catalog by
 // relevance. Returns false with error set when nothing could be fetched.

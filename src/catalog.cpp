@@ -266,7 +266,53 @@ bool LaterPlayed(const Game& a, const Game& b) {
 
 }  // namespace
 
-std::string CatalogVpcId(const std::string& jwt, const std::string& base) {
+namespace {
+
+// serverInfo's metaData: "gfn-regions" names the regions, comma separated, and each name is a key of its own whose value
+// is that region's CloudMatch. Only names it lists and https addresses on the usual port count, as in OpenNOW.
+std::vector<Region> ReadRegions(const Json* reply) {
+	std::vector<Region> regions;
+	Json* metaData = JsonGet(reply, "metaData");
+	std::vector<std::string> names;
+	for (Json* e = metaData ? metaData->child : nullptr; e; e = e->next) {
+		if (JsonString(e, "key") != "gfn-regions")
+			continue;
+		std::string list = JsonString(e, "value") + ",";
+		size_t start = 0, comma;
+		while ((comma = list.find(',', start)) != std::string::npos) {
+			size_t a = list.find_first_not_of(' ', start), b = list.find_last_not_of(' ', comma - 1);
+			if (a != std::string::npos && a < comma && b >= a)
+				names.push_back(list.substr(a, b - a + 1));
+			start = comma + 1;
+		}
+	}
+	for (Json* e = metaData ? metaData->child : nullptr; e; e = e->next) {
+		std::string name = JsonString(e, "key"), url = JsonString(e, "value");
+		if (name.empty() || std::find(names.begin(), names.end(), name) == names.end())
+			continue;
+		while (!url.empty() && url[url.size() - 1] == '/')
+			url.erase(url.size() - 1);
+		size_t host = 8;
+		if (url.compare(0, host, "https://") != 0 || url.size() <= host ||
+			url.find_first_of("/@?#", host) != std::string::npos)
+			continue;
+		size_t colon = url.find(':', host);
+		if (colon != std::string::npos && url.substr(colon) != ":443")
+			continue;
+		Region region;
+		region.name = name;
+		region.url = url;
+		regions.push_back(region);
+	}
+	// In the provider's order: NVIDIA's goes by area (the USA, Canada, Europe, Asia), easier to step through than A to Z
+	return regions;
+}
+
+}  // namespace
+
+std::string CatalogVpcId(const std::string& jwt, const std::string& base, std::vector<Region>* regions) {
+	if (regions)
+		regions->clear();
 	// A few tries: on a jittery connection (satellite) one request can time out, and the wrong VPC id gives a wrong
 	// or empty library. A partner account asking NVIDIA's servers gets an NVIDIA region (NP-MIA-04 for ABYA in
 	// Brazil instead of NPA-ABY-...): its library comes back empty and its games are refused.
@@ -277,6 +323,8 @@ std::string CatalogVpcId(const std::string& jwt, const std::string& base) {
 		if (HttpRequest("GET", base + "/v2/serverInfo", Headers(jwt, false), "", nullptr, response, error) && response.status == 200) {
 			Json* reply = JsonParse(response.body);
 			std::string id = JsonString(JsonGet(reply, "requestStatus"), "serverId");
+			if (regions && !id.empty())
+				*regions = ReadRegions(reply);
 			JsonFree(reply);
 			if (!id.empty()) {
 				Log("Catalog: VPC id %s", id.c_str());

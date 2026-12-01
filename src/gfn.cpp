@@ -1443,7 +1443,8 @@ void GfnRun() {
 	// The game list
 	std::string jwt = tokens.id.empty() ? tokens.access : tokens.id;
 	UiSetStatus("Loading your games");
-	std::string vpcId = CatalogVpcId(jwt, SessionBase(tokens));
+	std::vector<Region> regions;
+	std::string vpcId = CatalogVpcId(jwt, SessionBase(tokens), &regions);
 	static std::vector<Game> library, all;
 	bool allLoaded = false;
 	std::string error;
@@ -1457,7 +1458,7 @@ void GfnRun() {
 		if (RenewTokens(tokens)) {
 			LogTokenState(tokens);
 			jwt = tokens.id.empty() ? tokens.access : tokens.id;
-			vpcId = CatalogVpcId(jwt, SessionBase(tokens));
+			vpcId = CatalogVpcId(jwt, SessionBase(tokens), &regions);
 			error.clear();
 			CatalogFetch(jwt, vpcId, true, 2000, library, error);
 		}
@@ -1477,6 +1478,13 @@ void GfnRun() {
 		Log("Catalog: all games didn't load: %s", error.c_str());
 	// For Connect account: which stores are linked already
 	ShowLinkedStores(jwt);
+	// For Settings, Stream, Server: the regions this login's provider lists
+	std::string providerCode = tokens.provider.empty() ? "NVIDIA" : tokens.provider;
+	std::vector<std::string> regionNames;
+	for (size_t i = 0; i < regions.size(); i++)
+		regionNames.push_back(regions[i].name);
+	UiSetServers(providerCode, regionNames);
+	Log("Servers: %u regions from %s", (unsigned)regions.size(), providerCode.c_str());
 	// A game still running in the cloud goes first on Home, to pick up where it was left
 	std::string clientId = NewUuid();
 	CloudSession running;
@@ -1580,6 +1588,19 @@ void GfnRun() {
 		sessionId = running.id;
 		base = running.base;
 	} else {
+		// A region chosen in Settings, while this login's provider still lists it; otherwise Auto (SessionBase)
+		if (!settings.server.empty()) {
+			bool found = false;
+			for (size_t i = 0; i < regions.size() && !found; i++)
+				if (settings.serverProvider == providerCode && regions[i].name == settings.server) {
+					base = regions[i].url;
+					found = true;
+				}
+			if (found)
+				Log("Server: %s, %s", settings.server.c_str(), base.c_str());
+			else
+				Log("Server: %s isn't offered to this login now, using Auto", settings.server.c_str());
+		}
 		Log("Creating a session for %s (app %s) at %dx%d, %d fps, up to %d kbit/s", choice.title.c_str(), appId.c_str(),
 			streamWidth, streamHeight, settings.fps, settings.maxKbps);
 		std::vector<std::string> headers = CloudMatchHeaders(tokens, clientId);
@@ -1590,7 +1611,7 @@ void GfnRun() {
 				Log("Session request: HTTP %d, asking again", response.status);
 				Sleep(attempt == 1 ? 250 : 750);
 			}
-			if (!HttpRequest("POST", SessionBase(tokens) + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
+			if (!HttpRequest("POST", base + "/v2/session?keyboardLayout=us&languageCode=en_US", headers,
 				SessionBody(appId, streamWidth, streamHeight, settings.fps), "application/json", response, error)) {
 				Log("Session request failed: %s", error.c_str());
 				return UiSetStatus("The session request failed, see the log. Press A for the game list.");

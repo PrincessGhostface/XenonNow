@@ -50,6 +50,9 @@ void UiSetRunning(const std::string& appId);
 void UiSetSyncNote(const std::string& note);
 // Connect account: the stores already linked (STEAM, UPLAY...), and what the last link did
 void UiSetLinkedStores(const std::vector<std::string>& stores);
+// The server regions the login's provider offers (catalog.h, Region), for Settings, Stream, Server: Auto, then these.
+// provider is the login's (NVIDIA, ABYA...): a region saved under another provider shows as Auto.
+void UiSetServers(const std::string& provider, const std::vector<std::string>& names);
 void UiSetConnectNote(const std::string& note);
 // The screen with the store's sign-in page as a QR code, while the worker waits for the link. B cancels it, which
 // UiLinkCancelled reports. An empty url hides it.

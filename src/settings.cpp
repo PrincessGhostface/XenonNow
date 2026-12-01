@@ -87,6 +87,8 @@ Settings SettingsLoad() {
 	value = Value(text, "detailed_log");
 	if (!value.empty())
 		s.detailedLog = value == "on";
+	s.server = Value(text, "server");
+	s.serverProvider = Value(text, "server_provider");
 	s.proxy = Value(text, "proxy");
 	// A proxy= line added by hand is used unless the settings screen turned it off
 	s.useProxy = !s.proxy.empty() && Value(text, "proxy_on") != "off";
@@ -123,7 +125,8 @@ bool SettingsSave(const Settings& s) {
 		s.detailedLog ? "on" : "off");
 	text[sizeof(text) - 1] = 0;
 	// Kept even while it's off, so turning it back on finds it
-	std::string all = std::string(text) + "proxy_on=" + (s.useProxy ? "on" : "off") + "\r\nproxy=" + s.proxy + "\r\n";
+	std::string all = std::string(text) + "proxy_on=" + (s.useProxy ? "on" : "off") + "\r\nproxy=" + s.proxy + "\r\n" +
+		"server=" + s.server + "\r\nserver_provider=" + s.serverProvider + "\r\n";
 	std::string proxyError;
 	SettingsApplyProxy(s, proxyError);
 	if (!WriteFileString(PATH, all))

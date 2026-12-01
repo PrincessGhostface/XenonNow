@@ -8,6 +8,7 @@
 #include "qr.h"
 #include "update.h"
 #include "net.h"
+#include <algorithm>
 #include <xgraphics.h>
 #include <d3dx9.h>
 #include <math.h>
@@ -54,6 +55,8 @@ volatile bool providerPicked, codeBack;
 std::string syncNote;                       // what the last library sync did, under stateLock
 std::string connectNote;                    // what the last link did, under stateLock
 std::vector<std::string> linkedStores;      // STEAM, UPLAY...: linked to the account, under stateLock
+std::string serversOf;                      // whose server regions these are (NVIDIA, ABYA...), under stateLock
+std::vector<std::string> servers;           // the regions Server steps through after Auto, under stateLock
 std::string linkStore, linkUrl, linkLine;   // the link screen, under stateLock; shown while linkUrl isn't empty
 volatile bool linkCancelled;
 int providerChoice, providerRecommended;
@@ -120,8 +123,9 @@ int keyRow = 1, keyColumn;
 
 // Settings: categories, then the rows of the open one. The developer rows go away with GFN_DEVELOPER_OPTIONS 0.
 enum SettingsRowId { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS, ROW_RECORD, ROW_BENCHMARK,
-	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SYNC, ROW_CONNECT };
-const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_DEBLOCKING, ROW_THREADS,
+	ROW_SCREENSHOTS, ROW_SIGN_OUT, ROW_UPDATE, ROW_UPDATE_CHECK, ROW_LOGGING, ROW_PROXY, ROW_SYNC, ROW_CONNECT,
+	ROW_SERVER };
+const SettingsRowId SETTINGS_ROW_IDS[] = { ROW_RESOLUTION, ROW_FPS, ROW_BITRATE, ROW_SERVER, ROW_DEBLOCKING, ROW_THREADS,
 #if GFN_DEVELOPER_OPTIONS
 	ROW_RECORD, ROW_BENCHMARK, ROW_SCREENSHOTS,
 #endif
@@ -132,7 +136,7 @@ int settingsCategory, settingsRow;
 Settings settings;
 
 int CategoryOf(SettingsRowId row) {
-	return row <= ROW_BITRATE ? 0 : row >= ROW_SIGN_OUT ? 2 : 1;
+	return row <= ROW_BITRATE || row == ROW_SERVER ? 0 : row >= ROW_SIGN_OUT ? 2 : 1;
 }
 
 bool DeveloperRow(SettingsRowId row) {
@@ -958,12 +962,21 @@ void DrawDetail() {
 
 // ---- Settings ----
 
+// The chosen server region, if this login's provider still lists it; empty for Auto
+std::string ServerChoice() {
+	EnterCriticalSection(&stateLock);
+	bool listed = !settings.server.empty() && settings.serverProvider == serversOf &&
+		std::find(servers.begin(), servers.end(), settings.server) != servers.end();
+	LeaveCriticalSection(&stateLock);
+	return listed ? settings.server : std::string();
+}
+
 const char* RowName(SettingsRowId row) {
 	static const char* const names[] = { "Resolution", "Frame rate", "Max bitrate", "Deblocking", "Decoder threads",
 		"Record next game", "Decoder benchmark", "Screenshot button", "Sign out", "Update XenonNow", "Check for updates", "Detailed logging",
-		"API proxy", "Sync library", "Connect account" };
+		"API proxy", "Sync library", "Connect account", "Server" };
 	// One name per SettingsRowId, in its order
-	static_assert(sizeof(names) / sizeof(names[0]) == ROW_CONNECT + 1, "a settings row has no name");
+	static_assert(sizeof(names) / sizeof(names[0]) == ROW_SERVER + 1, "a settings row has no name");
 	return names[row];
 }
 
@@ -987,6 +1000,7 @@ std::string RowValue(SettingsRowId row) {
 	case ROW_PROXY: return settings.useProxy ? "On" : "Off";
 	case ROW_SYNC: return "Sync";
 	case ROW_CONNECT: return "Open";
+	case ROW_SERVER: return ServerChoice().empty() ? "Auto" : ServerChoice();
 	case ROW_UPDATE: {
 		if (!settings.checkUpdates)
 			return "Checks are off";
@@ -1023,6 +1037,17 @@ const char* RowNote(SettingsRowId row) {
 			: "Steady on Xbox 360: the console decodes 30 frames a second in time.";
 	case ROW_BITRATE:
 		return "Higher looks sharper. Lower helps on Wi-Fi or a busy connection: a blurrier picture, but smoother.";
+	case ROW_SERVER: {
+		EnterCriticalSection(&stateLock);
+		bool none = servers.empty();
+		LeaveCriticalSection(&stateLock);
+		if (!ServerChoice().empty())
+			return "Games start on this server region. One far away adds lag, but can have a shorter queue. Your games "
+				"and library stay the same.";
+		if (none)
+			return "GeForce NOW picks the server nearest you. Your login's provider lists no other regions to choose.";
+		return "GeForce NOW picks the server nearest you. Choose a region to play on its servers instead.";
+	}
 	case ROW_DEBLOCKING:
 		return settings.deblocking == DEBLOCK_AUTO ? "Smooths the edges between blocks, and skips it while "
 				"the console falls behind, so busy scenes stutter less."
@@ -1875,6 +1900,23 @@ void SettingsInput(WORD pressed) {
 			settings.decodeThreads = (settings.decodeThreads - 1 + step + MAX_DECODE_THREAD_CHOICE) %
 				MAX_DECODE_THREAD_CHOICE + 1;
 			break;
+		case ROW_SERVER: {
+			// Steps Auto, then the regions by name
+			EnterCriticalSection(&stateLock);
+			std::vector<std::string> choices(1, std::string());
+			choices.insert(choices.end(), servers.begin(), servers.end());
+			std::string provider = serversOf;
+			LeaveCriticalSection(&stateLock);
+			std::string current = ServerChoice();
+			int at = 0;
+			for (int i = 0; i < (int)choices.size(); i++)
+				if (choices[i] == current)
+					at = i;
+			int n = (int)choices.size();
+			settings.server = choices[(at + step + n) % n];
+			settings.serverProvider = settings.server.empty() ? std::string() : provider;
+			break;
+		}
 		case ROW_RECORD: settings.record = !settings.record; break;
 		case ROW_SCREENSHOTS: settings.screenshots = !settings.screenshots; break;
 		default: break;
@@ -2426,6 +2468,13 @@ void UiShowCode(const char* url, const char* text) {
 
 std::string UiStoreName(const std::string& store) {
 	return StoreName(store);
+}
+
+void UiSetServers(const std::string& provider, const std::vector<std::string>& names) {
+	EnterCriticalSection(&stateLock);
+	serversOf = provider;
+	servers = names;
+	LeaveCriticalSection(&stateLock);
 }
 
 void UiSetLinkedStores(const std::vector<std::string>& stores) {

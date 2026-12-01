@@ -37,6 +37,10 @@ struct Settings {
 	bool detailedLog;   // network, decoder and input stats in the log every 5 seconds while streaming
 	bool useProxy;      // send GeForce NOW's API requests through proxy (http.h, HttpSetProxy)
 	std::string proxy;  // [http:// or socks5://][user:password@]host:port, typed into settings.txt
+	// The server region games start on, a name from the provider's list (catalog.h, Region); empty is Auto: the
+	// provider's own CloudMatch picks the nearest. serverProvider is whose list it came from (NVIDIA, ABYA...), so
+	// another login's games go back to Auto.
+	std::string server, serverProvider;
 };
 
 // Points HttpSetProxy at the proxy the settings choose (none when it's off or empty). SettingsLoad and SettingsSave do
