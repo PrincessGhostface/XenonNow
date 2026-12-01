@@ -8,6 +8,32 @@
 
 static volatile bool workerDone = false;
 
+// The kernel's copy of the path the console started, like \Device\Harddisk0\Partition1\Apps\XenonNow\default.xex
+extern "C" __declspec(dllimport) char ExLoadedImageName[];
+
+// Back to the game list by starting this XEX again. Under its own name: players run the release's bare XenonNow.xex
+// too, and launching a default.xex that isn't there drops them on the dashboard.
+static void Relaunch() {
+	char path[256];
+	size_t n = 0;
+	while (n < sizeof(path) - 1 && ExLoadedImageName[n]) {
+		path[n] = ExLoadedImageName[n];
+		n++;
+	}
+	path[n] = 0;
+	const char* slash = strrchr(path, '\\');
+	const char* file = slash ? slash + 1 : path;
+	size_t length = strlen(file);
+	std::string name = "default.xex";
+	if (length > 4 && length < 64 && _stricmp(file + length - 4, ".xex") == 0)
+		name = file;
+	Log("Restarting as %s (started as %s)", name.c_str(), path);
+	LogFlush();
+	XLaunchNewImage(("game:\\" + name).c_str(), 0);
+	// Still here: that didn't start, try the usual name
+	XLaunchNewImage("game:\\default.xex", 0);
+}
+
 static DWORD WINAPI Worker(LPVOID) {
 	std::string flag;
 	if (ReadFileString("game:\\bench.txt", flag)) {
@@ -98,6 +124,6 @@ void __cdecl main() {
 	}
 	LogFlush();
 	if (g_relaunch)
-		XLaunchNewImage("game:\\default.xex", 0);
+		Relaunch();
 	XLaunchNewImage(XLAUNCH_KEYWORD_DEFAULT_APP, 0);
 }
